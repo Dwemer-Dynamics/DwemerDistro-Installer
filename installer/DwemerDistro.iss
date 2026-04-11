@@ -314,12 +314,6 @@ begin
     exit;
   end;
 
-  if not IsWslDistroRegistered(DistroName) then begin
-    Log(DistroName + ' is not currently registered. Continuing uninstall.');
-    Result := True;
-    exit;
-  end;
-
   Log('Running wsl --shutdown before unregister.');
   RunWslCommand('--shutdown', 0);
 

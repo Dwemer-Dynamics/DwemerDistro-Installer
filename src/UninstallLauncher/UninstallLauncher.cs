@@ -11,6 +11,19 @@ internal static class UninstallLauncher
     private const string WindowTitle = "DwemerDistro Uninstaller";
     private const string DistroName = "DwemerAI4Skyrim3";
 
+    private sealed class WslCommandResult
+    {
+        public int ExitCode { get; set; }
+        public string StandardOutput { get; set; }
+        public string StandardError { get; set; }
+
+        public WslCommandResult()
+        {
+            StandardOutput = string.Empty;
+            StandardError = string.Empty;
+        }
+    }
+
     [STAThread]
     private static int Main(string[] args)
     {
@@ -114,15 +127,17 @@ internal static class UninstallLauncher
             Log(appRoot, "WSL distro path exists: " + distroPathExists);
             Log(appRoot, "WSL distro registered: " + distroRegistered);
 
-            if (!distroRegistered)
+            if (!distroPathExists && !distroRegistered)
             {
-                Log(appRoot, "WSL distro is not registered. Continuing uninstall without WSL unregister.");
+                Log(appRoot, "WSL distro path and registration are both absent. Continuing uninstall.");
                 return true;
             }
 
             RunWsl(appRoot, "--shutdown", tolerateFailure: true);
             RunWsl(appRoot, "--terminate \"" + DistroName + "\"", tolerateFailure: true);
-            if (!RunWsl(appRoot, "--unregister \"" + DistroName + "\"", tolerateFailure: false))
+
+            WslCommandResult unregisterResult = ExecuteWsl(appRoot, "--unregister \"" + DistroName + "\"");
+            if (unregisterResult.ExitCode != 0 && !ContainsDistroNotFound(unregisterResult))
             {
                 MessageBox.Show(
                     "The WSL distro \"" + DistroName + "\" could not be unregistered automatically." + Environment.NewLine + Environment.NewLine +
@@ -205,33 +220,24 @@ internal static class UninstallLauncher
 
     private static bool IsDistroRegistered()
     {
-        ProcessStartInfo startInfo = new ProcessStartInfo
+        WslCommandResult result = ExecuteWsl(null, "-l -q");
+        if (result.ExitCode != 0)
         {
-            FileName = "wsl.exe",
-            Arguments = "-l -q",
-            CreateNoWindow = true,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true
-        };
-
-        using (Process process = Process.Start(startInfo))
-        {
-            if (process == null)
-            {
-                return false;
-            }
-
-            string output = process.StandardOutput.ReadToEnd();
-            process.WaitForExit();
-
-            return output
-                .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
-                .Any(line => string.Equals(line.Trim(), DistroName, StringComparison.OrdinalIgnoreCase));
+            return false;
         }
+
+        return result.StandardOutput
+            .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+            .Any(line => string.Equals(line.Trim(), DistroName, StringComparison.OrdinalIgnoreCase));
     }
 
     private static bool RunWsl(string appRoot, string arguments, bool tolerateFailure)
+    {
+        WslCommandResult result = ExecuteWsl(appRoot, arguments);
+        return tolerateFailure || result.ExitCode == 0;
+    }
+
+    private static WslCommandResult ExecuteWsl(string appRoot, string arguments)
     {
         ProcessStartInfo startInfo = new ProcessStartInfo
         {
@@ -240,34 +246,56 @@ internal static class UninstallLauncher
             CreateNoWindow = true,
             UseShellExecute = false,
             RedirectStandardOutput = true,
-            RedirectStandardError = true
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.Unicode,
+            StandardErrorEncoding = Encoding.Unicode
         };
 
         using (Process process = Process.Start(startInfo))
         {
             if (process == null)
             {
-                Log(appRoot, "Failed to start wsl.exe " + arguments);
-                return false;
+                if (!string.IsNullOrWhiteSpace(appRoot))
+                {
+                    Log(appRoot, "Failed to start wsl.exe " + arguments);
+                }
+
+                return new WslCommandResult { ExitCode = -1 };
             }
 
             string stdout = process.StandardOutput.ReadToEnd();
             string stderr = process.StandardError.ReadToEnd();
             process.WaitForExit();
 
-            Log(appRoot, "wsl.exe " + arguments + " exit code: " + process.ExitCode);
-            if (!string.IsNullOrWhiteSpace(stdout))
+            if (!string.IsNullOrWhiteSpace(appRoot))
             {
-                Log(appRoot, stdout.Trim());
+                Log(appRoot, "wsl.exe " + arguments + " exit code: " + process.ExitCode);
+                if (!string.IsNullOrWhiteSpace(stdout))
+                {
+                    Log(appRoot, stdout.Trim());
+                }
+
+                if (!string.IsNullOrWhiteSpace(stderr))
+                {
+                    Log(appRoot, stderr.Trim());
+                }
             }
 
-            if (!string.IsNullOrWhiteSpace(stderr))
+            return new WslCommandResult
             {
-                Log(appRoot, stderr.Trim());
-            }
-
-            return tolerateFailure || process.ExitCode == 0;
+                ExitCode = process.ExitCode,
+                StandardOutput = stdout ?? string.Empty,
+                StandardError = stderr ?? string.Empty
+            };
         }
+    }
+
+    private static bool ContainsDistroNotFound(WslCommandResult result)
+    {
+        string combined = (result.StandardOutput + Environment.NewLine + result.StandardError)
+            .ToUpperInvariant();
+        return combined.Contains("WSL_E_DISTRO_NOT_FOUND") ||
+               combined.Contains("THERE IS NO DISTRIBUTION WITH THE SUPPLIED NAME");
     }
 
     private static void Log(string appRoot, string message)
