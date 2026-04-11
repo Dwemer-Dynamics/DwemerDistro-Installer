@@ -114,11 +114,13 @@ internal static class UninstallLauncher
             Log(appRoot, "WSL distro path exists: " + distroPathExists);
             Log(appRoot, "WSL distro registered: " + distroRegistered);
 
-            if (!distroPathExists && !distroRegistered)
+            if (!distroRegistered)
             {
+                Log(appRoot, "WSL distro is not registered. Continuing uninstall without WSL unregister.");
                 return true;
             }
 
+            RunWsl(appRoot, "--shutdown", tolerateFailure: true);
             RunWsl(appRoot, "--terminate \"" + DistroName + "\"", tolerateFailure: true);
             if (!RunWsl(appRoot, "--unregister \"" + DistroName + "\"", tolerateFailure: false))
             {

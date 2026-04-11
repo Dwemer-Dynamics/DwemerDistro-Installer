@@ -317,6 +317,9 @@ begin
     exit;
   end;
 
+  Log('Running wsl --shutdown before unregister.');
+  RunWslCommand('--shutdown', 0);
+
   Log('Terminating ' + DistroName + ' before unregister.');
   RunWslCommand('--terminate "' + DistroName + '"', 0);
 
