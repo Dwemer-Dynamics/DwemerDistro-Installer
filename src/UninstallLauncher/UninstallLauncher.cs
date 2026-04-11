@@ -39,7 +39,8 @@ internal static class UninstallLauncher
             if (string.IsNullOrWhiteSpace(uninstallerPath))
             {
                 MessageBox.Show(
-                    "The DwemerDistro uninstall program could not be found.",
+                    "The DwemerDistro uninstall program could not be found." + Environment.NewLine + Environment.NewLine +
+                    BuildBatchFallbackMessage(appRoot),
                     WindowTitle,
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Error);
@@ -59,8 +60,20 @@ internal static class UninstallLauncher
         }
         catch (Exception ex)
         {
+            string appRoot;
+            try
+            {
+                appRoot = ResolveAppRoot();
+            }
+            catch
+            {
+                appRoot = AppDomain.CurrentDomain.BaseDirectory;
+            }
+
             MessageBox.Show(
-                "DwemerDistro uninstall could not be started." + Environment.NewLine + Environment.NewLine + ex.Message,
+                "DwemerDistro uninstall could not be started." + Environment.NewLine + Environment.NewLine +
+                ex.Message + Environment.NewLine + Environment.NewLine +
+                BuildBatchFallbackMessage(appRoot),
                 WindowTitle,
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error);
@@ -141,7 +154,8 @@ internal static class UninstallLauncher
             {
                 MessageBox.Show(
                     "The WSL distro \"" + DistroName + "\" could not be unregistered automatically." + Environment.NewLine + Environment.NewLine +
-                    "Close any DwemerDistro windows and run the uninstaller again.",
+                    "Close any DwemerDistro windows and run the uninstaller again." + Environment.NewLine + Environment.NewLine +
+                    BuildBatchFallbackMessage(appRoot),
                     WindowTitle,
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Error);
@@ -153,7 +167,8 @@ internal static class UninstallLauncher
                 Log(appRoot, "WSL distro is still registered after unregister returned success.");
                 MessageBox.Show(
                     "The WSL distro \"" + DistroName + "\" is still registered after the uninstall attempt." + Environment.NewLine + Environment.NewLine +
-                    "The uninstall has been stopped so the distro is not left behind.",
+                    "The uninstall has been stopped so the distro is not left behind." + Environment.NewLine + Environment.NewLine +
+                    BuildBatchFallbackMessage(appRoot),
                     WindowTitle,
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Error);
@@ -175,12 +190,20 @@ internal static class UninstallLauncher
             }
 
             MessageBox.Show(
-                "The WSL distro cleanup step failed before the main uninstall started." + Environment.NewLine + Environment.NewLine + ex.Message,
+                "The WSL distro cleanup step failed before the main uninstall started." + Environment.NewLine + Environment.NewLine +
+                ex.Message + Environment.NewLine + Environment.NewLine +
+                BuildBatchFallbackMessage(appRoot),
                 WindowTitle,
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error);
             return false;
         }
+    }
+
+    private static string BuildBatchFallbackMessage(string appRoot)
+    {
+        string batchPath = Path.Combine(appRoot, "Uninstall Distro.bat");
+        return "If the automatic uninstall fails, run:" + Environment.NewLine + batchPath;
     }
 
     private static void DeleteWslFolder(string appRoot)

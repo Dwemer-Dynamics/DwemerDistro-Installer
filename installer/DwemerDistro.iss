@@ -67,6 +67,7 @@ Source: "..\staging\Launcher\*"; DestDir: "{app}"; Flags: ignoreversion recurses
 Source: "..\staging\Support\Uninstall.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\staging\Support\Uninstall.exe"; DestDir: "{app}\Installer"; DestName: "Uninstaller.exe"; Flags: ignoreversion
 Source: "..\assets\Manual WSL Uninstall.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\assets\Uninstall Distro.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\staging\Distro\*"; DestDir: "{app}\Distro"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: ShouldInstallWsl
 Source: "..\scripts\DwemerDistroActions.bat"; DestDir: "{app}\Installer"; Flags: ignoreversion
 
@@ -81,6 +82,7 @@ Filename: "{app}\Installer\DwemerDistroActions.bat"; Parameters: "hide-inno ""{a
 Type: files; Name: "{userdesktop}\DwemerDistro.lnk"
 Type: files; Name: "{commondesktop}\DwemerDistro.lnk"
 Type: files; Name: "{app}\Manual WSL Uninstall.txt"
+Type: files; Name: "{app}\Uninstall Distro.bat"
 Type: files; Name: "{app}\Logs\install.log"
 Type: files; Name: "{app}\Logs\bootstrap.log"
 Type: files; Name: "{app}\Logs\uninstall.log"
