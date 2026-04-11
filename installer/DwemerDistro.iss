@@ -80,6 +80,7 @@ Filename: "{app}\Installer\DwemerDistroActions.bat"; Parameters: "hide-inno ""{a
 [UninstallDelete]
 Type: files; Name: "{userdesktop}\DwemerDistro.lnk"
 Type: files; Name: "{commondesktop}\DwemerDistro.lnk"
+Type: files; Name: "{app}\Manual WSL Uninstall.txt"
 Type: files; Name: "{app}\Logs\install.log"
 Type: files; Name: "{app}\Logs\bootstrap.log"
 Type: files; Name: "{app}\Logs\uninstall.log"
@@ -301,9 +302,11 @@ function UnregisterInstalledWslDistro(): Boolean;
 var
   DistroName: String;
   DistroPath: String;
+  WslRoot: String;
 begin
   DistroName := 'DwemerAI4Skyrim3';
   DistroPath := ExpandConstant('{app}\WSL\' + DistroName);
+  WslRoot := ExpandConstant('{app}\WSL');
 
   if not DirExists(DistroPath) then begin
     Log('WSL distro path not found under install root. Skipping unregister.');
@@ -348,6 +351,21 @@ begin
   end;
 
   Log(DistroName + ' was unregistered successfully.');
+
+  if DirExists(DistroPath) then begin
+    if DelTree(DistroPath, True, True, True) then begin
+      Log('Deleted WSL distro folder: ' + DistroPath);
+    end else begin
+      Log('WARNING: Could not delete WSL distro folder: ' + DistroPath);
+    end;
+  end;
+
+  if DirExists(WslRoot) then begin
+    if RemoveDir(WslRoot) then begin
+      Log('Deleted empty WSL root folder: ' + WslRoot);
+    end;
+  end;
+
   Result := True;
 end;
 

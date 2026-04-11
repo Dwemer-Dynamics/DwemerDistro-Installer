@@ -146,6 +146,7 @@ internal static class UninstallLauncher
             }
 
             Log(appRoot, "WSL distro unregistered successfully.");
+            DeleteWslFolder(appRoot);
             return true;
         }
         catch (Exception ex)
@@ -164,6 +165,41 @@ internal static class UninstallLauncher
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error);
             return false;
+        }
+    }
+
+    private static void DeleteWslFolder(string appRoot)
+    {
+        string wslRoot = Path.Combine(appRoot, "WSL");
+        string distroRoot = Path.Combine(wslRoot, DistroName);
+
+        if (Directory.Exists(distroRoot))
+        {
+            try
+            {
+                Directory.Delete(distroRoot, recursive: true);
+                Log(appRoot, "Deleted WSL distro folder: " + distroRoot);
+            }
+            catch (Exception ex)
+            {
+                Log(appRoot, "Could not delete WSL distro folder: " + ex.Message);
+            }
+        }
+
+        if (Directory.Exists(wslRoot))
+        {
+            try
+            {
+                if (!Directory.EnumerateFileSystemEntries(wslRoot).Any())
+                {
+                    Directory.Delete(wslRoot, recursive: false);
+                    Log(appRoot, "Deleted empty WSL root folder: " + wslRoot);
+                }
+            }
+            catch (Exception ex)
+            {
+                Log(appRoot, "Could not delete empty WSL root folder: " + ex.Message);
+            }
         }
     }
 
