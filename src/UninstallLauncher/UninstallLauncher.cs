@@ -1,0 +1,311 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Windows.Forms;
+
+internal static class UninstallLauncher
+{
+    private const string WindowTitle = "DwemerDistro Uninstaller";
+    private const string DistroName = "DwemerAI4Skyrim3";
+
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        try
+        {
+            string appRoot = ResolveAppRoot();
+            if (!UnregisterWslDistro(appRoot))
+            {
+                return 1;
+            }
+
+            string uninstallerPath = FindInnoUninstaller();
+            if (string.IsNullOrWhiteSpace(uninstallerPath))
+            {
+                MessageBox.Show(
+                    "The DwemerDistro uninstall program could not be found.",
+                    WindowTitle,
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+                return 1;
+            }
+
+            ProcessStartInfo startInfo = new ProcessStartInfo
+            {
+                FileName = uninstallerPath,
+                Arguments = string.Join(" ", args.Select(QuoteArgument).ToArray()),
+                WorkingDirectory = Path.GetDirectoryName(uninstallerPath),
+                UseShellExecute = true
+            };
+
+            Process.Start(startInfo);
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(
+                "DwemerDistro uninstall could not be started." + Environment.NewLine + Environment.NewLine + ex.Message,
+                WindowTitle,
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error);
+            return 1;
+        }
+    }
+
+    private static string ResolveAppRoot()
+    {
+        string baseDirectory = AppDomain.CurrentDomain.BaseDirectory.TrimEnd(
+            Path.DirectorySeparatorChar,
+            Path.AltDirectorySeparatorChar);
+
+        string installerName = new DirectoryInfo(baseDirectory).Name;
+        if (installerName.Equals("Installer", StringComparison.OrdinalIgnoreCase))
+        {
+            DirectoryInfo parent = Directory.GetParent(baseDirectory);
+            if (parent != null)
+            {
+                return parent.FullName;
+            }
+        }
+
+        return baseDirectory;
+    }
+
+    private static string FindInnoUninstaller()
+    {
+        string appRoot = ResolveAppRoot();
+        string installerRuntimeRoot = Path.Combine(appRoot, "Installer", "InnoRuntime");
+        string localRuntimeRoot = Path.Combine(appRoot, "InnoRuntime");
+
+        string uninstallerPath = FindNewestUninstaller(installerRuntimeRoot);
+        if (!string.IsNullOrWhiteSpace(uninstallerPath))
+        {
+            return uninstallerPath;
+        }
+
+        uninstallerPath = FindNewestUninstaller(localRuntimeRoot);
+        if (!string.IsNullOrWhiteSpace(uninstallerPath))
+        {
+            return uninstallerPath;
+        }
+
+        uninstallerPath = FindNewestUninstaller(Path.Combine(appRoot, "Installer"));
+        if (!string.IsNullOrWhiteSpace(uninstallerPath))
+        {
+            return uninstallerPath;
+        }
+
+        return FindNewestUninstaller(appRoot);
+    }
+
+    private static bool UnregisterWslDistro(string appRoot)
+    {
+        try
+        {
+            string distroPath = Path.Combine(appRoot, "WSL", DistroName);
+            bool distroPathExists = Directory.Exists(distroPath);
+            bool distroRegistered = IsDistroRegistered();
+
+            Log(appRoot, "Uninstall wrapper started.");
+            Log(appRoot, "Resolved app root: " + appRoot);
+            Log(appRoot, "WSL distro path exists: " + distroPathExists);
+            Log(appRoot, "WSL distro registered: " + distroRegistered);
+
+            if (!distroPathExists && !distroRegistered)
+            {
+                return true;
+            }
+
+            RunWsl(appRoot, "--terminate \"" + DistroName + "\"", tolerateFailure: true);
+            if (!RunWsl(appRoot, "--unregister \"" + DistroName + "\"", tolerateFailure: false))
+            {
+                MessageBox.Show(
+                    "The WSL distro \"" + DistroName + "\" could not be unregistered automatically." + Environment.NewLine + Environment.NewLine +
+                    "Close any DwemerDistro windows and run the uninstaller again.",
+                    WindowTitle,
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+                return false;
+            }
+
+            if (IsDistroRegistered())
+            {
+                Log(appRoot, "WSL distro is still registered after unregister returned success.");
+                MessageBox.Show(
+                    "The WSL distro \"" + DistroName + "\" is still registered after the uninstall attempt." + Environment.NewLine + Environment.NewLine +
+                    "The uninstall has been stopped so the distro is not left behind.",
+                    WindowTitle,
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+                return false;
+            }
+
+            Log(appRoot, "WSL distro unregistered successfully.");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                Log(appRoot, "Unexpected uninstall wrapper failure: " + ex);
+            }
+            catch
+            {
+            }
+
+            MessageBox.Show(
+                "The WSL distro cleanup step failed before the main uninstall started." + Environment.NewLine + Environment.NewLine + ex.Message,
+                WindowTitle,
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error);
+            return false;
+        }
+    }
+
+    private static bool IsDistroRegistered()
+    {
+        ProcessStartInfo startInfo = new ProcessStartInfo
+        {
+            FileName = "wsl.exe",
+            Arguments = "-l -q",
+            CreateNoWindow = true,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+
+        using (Process process = Process.Start(startInfo))
+        {
+            if (process == null)
+            {
+                return false;
+            }
+
+            string output = process.StandardOutput.ReadToEnd();
+            process.WaitForExit();
+
+            return output
+                .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                .Any(line => string.Equals(line.Trim(), DistroName, StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
+    private static bool RunWsl(string appRoot, string arguments, bool tolerateFailure)
+    {
+        ProcessStartInfo startInfo = new ProcessStartInfo
+        {
+            FileName = "wsl.exe",
+            Arguments = arguments,
+            CreateNoWindow = true,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+
+        using (Process process = Process.Start(startInfo))
+        {
+            if (process == null)
+            {
+                Log(appRoot, "Failed to start wsl.exe " + arguments);
+                return false;
+            }
+
+            string stdout = process.StandardOutput.ReadToEnd();
+            string stderr = process.StandardError.ReadToEnd();
+            process.WaitForExit();
+
+            Log(appRoot, "wsl.exe " + arguments + " exit code: " + process.ExitCode);
+            if (!string.IsNullOrWhiteSpace(stdout))
+            {
+                Log(appRoot, stdout.Trim());
+            }
+
+            if (!string.IsNullOrWhiteSpace(stderr))
+            {
+                Log(appRoot, stderr.Trim());
+            }
+
+            return tolerateFailure || process.ExitCode == 0;
+        }
+    }
+
+    private static void Log(string appRoot, string message)
+    {
+        string logDirectory = Path.Combine(appRoot, "Logs");
+        Directory.CreateDirectory(logDirectory);
+        string logPath = Path.Combine(logDirectory, "install.log");
+        string line = "[" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "] " + message + Environment.NewLine;
+        File.AppendAllText(logPath, line);
+    }
+
+    private static string FindNewestUninstaller(string directory)
+    {
+        if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
+        {
+            return null;
+        }
+
+        return Directory
+            .GetFiles(directory, "unins*.exe")
+            .Where(IsInnoUninstallerPath)
+            .OrderByDescending(File.GetLastWriteTimeUtc)
+            .FirstOrDefault();
+    }
+
+    private static bool IsInnoUninstallerPath(string path)
+    {
+        string fileNameWithoutExtension = Path.GetFileNameWithoutExtension(path);
+        if (!Regex.IsMatch(fileNameWithoutExtension ?? string.Empty, @"^unins\d+$", RegexOptions.IgnoreCase))
+        {
+            return false;
+        }
+
+        string dataPath = Path.ChangeExtension(path, ".dat");
+        return File.Exists(dataPath);
+    }
+
+    private static string QuoteArgument(string argument)
+    {
+        if (string.IsNullOrEmpty(argument))
+        {
+            return "\"\"";
+        }
+
+        if (argument.IndexOfAny(new[] { ' ', '\t', '"' }) < 0)
+        {
+            return argument;
+        }
+
+        StringBuilder quoted = new StringBuilder();
+        quoted.Append('"');
+
+        int pendingBackslashes = 0;
+        foreach (char character in argument)
+        {
+            if (character == '\\')
+            {
+                pendingBackslashes++;
+                continue;
+            }
+
+            if (character == '"')
+            {
+                quoted.Append('\\', pendingBackslashes * 2 + 1);
+                quoted.Append(character);
+                pendingBackslashes = 0;
+                continue;
+            }
+
+            quoted.Append('\\', pendingBackslashes);
+            pendingBackslashes = 0;
+            quoted.Append(character);
+        }
+
+        quoted.Append('\\', pendingBackslashes * 2);
+        quoted.Append('"');
+        return quoted.ToString();
+    }
+}

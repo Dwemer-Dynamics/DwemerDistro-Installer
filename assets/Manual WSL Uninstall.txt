@@ -1,0 +1,5 @@
+wsl --terminate DwemerAI4Skyrim3
+wsl --unregister DwemerAI4Skyrim3
+
+Run these commands in Command Prompt or PowerShell if the automated uninstall does not remove the distro.
+This removes the registered WSL distro and deletes its VHDX data.

@@ -1,0 +1,5 @@
+dist/*
+staging/*
+!dist/.gitkeep
+!staging/.gitkeep
+
