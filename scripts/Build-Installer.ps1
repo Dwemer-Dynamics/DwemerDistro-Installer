@@ -1,6 +1,6 @@
 param(
     [ValidateSet("Python", "Wpf")]
-    [string]$LauncherSource = "Python",
+    [string]$LauncherSource = "Wpf",
 
     [string]$Version = "1.0",
     [switch]$SkipWpfPublish
@@ -102,20 +102,42 @@ function Copy-Launcher {
         return "DwemerDistro.exe"
     }
 
-    $project = Join-Path $repoRoot "DwemerDistro-Launcher-WPF\src\DwemerDistro.Launcher.Wpf\DwemerDistro.Launcher.Wpf.csproj"
+    $launcherProject = Join-Path $repoRoot "DwemerDistro-Launcher\src\DwemerDistro.Launcher.Wpf\DwemerDistro.Launcher.Wpf.csproj"
+    $updaterProject = Join-Path $repoRoot "DwemerDistro-Launcher\src\DwemerDistro.Updater\DwemerDistro.Updater.csproj"
     $publishDir = Join-Path $stagingRoot "Launcher"
+    $updaterPublishDir = Join-Path $stagingRoot "Support\LauncherUpdater"
     if (-not $SkipWpfPublish) {
-        dotnet publish $project -c Release -r win-x64 --self-contained true -o $publishDir
+        dotnet publish $launcherProject -c Release -r win-x64 --self-contained true `
+            /p:PublishSingleFile=true `
+            /p:IncludeNativeLibrariesForSelfExtract=true `
+            -o $publishDir | Out-Host
         if ($LASTEXITCODE -ne 0) {
-            throw "dotnet publish failed."
+            throw "WPF launcher publish failed."
         }
+
+        dotnet publish $updaterProject -c Release -r win-x64 --self-contained true `
+            /p:PublishSingleFile=true `
+            /p:IncludeNativeLibrariesForSelfExtract=true `
+            -o $updaterPublishDir | Out-Host
+        if ($LASTEXITCODE -ne 0) {
+            throw "WPF updater publish failed."
+        }
+
+        Copy-Item -LiteralPath (Join-Path $updaterPublishDir "DwemerDistroUpdater.exe") `
+            -Destination (Join-Path $publishDir "DwemerDistroUpdater.exe") -Force
     }
 
-    $wpfExe = Join-Path $publishDir "DwemerDistro.Launcher.Wpf.exe"
+    $wpfExe = Join-Path $publishDir "DwemerDistro.exe"
     if (-not (Test-Path -LiteralPath $wpfExe)) {
         throw "WPF launcher exe not found after publish: $wpfExe"
     }
-    return "DwemerDistro.Launcher.Wpf.exe"
+
+    $updaterExe = Join-Path $publishDir "DwemerDistroUpdater.exe"
+    if (-not (Test-Path -LiteralPath $updaterExe)) {
+        throw "WPF updater exe not found after publish: $updaterExe"
+    }
+
+    return "DwemerDistro.exe"
 }
 
 function Build-UninstallWrapper {
