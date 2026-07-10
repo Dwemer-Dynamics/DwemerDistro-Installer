@@ -3,6 +3,7 @@ param(
     [string]$LauncherSource = "Wpf",
 
     [string]$Version = "1.0",
+    [string]$LauncherReleaseZip,
     [switch]$SkipWpfPublish
 )
 
@@ -106,7 +107,15 @@ function Copy-Launcher {
     $updaterProject = Join-Path $repoRoot "DwemerDistro-Launcher\src\DwemerDistro.Updater\DwemerDistro.Updater.csproj"
     $publishDir = Join-Path $stagingRoot "Launcher"
     $updaterPublishDir = Join-Path $stagingRoot "Support\LauncherUpdater"
-    if (-not $SkipWpfPublish) {
+    if (-not [string]::IsNullOrWhiteSpace($LauncherReleaseZip)) {
+        $releaseZipFull = [System.IO.Path]::GetFullPath($LauncherReleaseZip)
+        if (-not (Test-Path -LiteralPath $releaseZipFull)) {
+            throw "Launcher release zip not found: $releaseZipFull"
+        }
+
+        Expand-Archive -LiteralPath $releaseZipFull -DestinationPath $publishDir -Force
+    }
+    elseif (-not $SkipWpfPublish) {
         dotnet publish $launcherProject -c Release -r win-x64 --self-contained true `
             /p:PublishSingleFile=true `
             /p:IncludeNativeLibrariesForSelfExtract=true `

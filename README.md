@@ -121,6 +121,12 @@ Once the WPF launcher reaches parity, build the setup with:
 
 That publishes the WPF launcher self-contained into the staged `Launcher` folder before compiling the installer. The compiled setup still installs the launcher into the base install folder.
 
+For launcher releases that are built with GitHub Actions-injected values, such as managed service tokens, download the release zip and build from that artifact instead of republishing locally:
+
+```powershell
+.\DwemerDistro-Installer\scripts\Build-Installer.ps1 -LauncherSource Wpf -LauncherReleaseZip .\DwemerDistro-win-x64.zip
+```
+
 ## Notes
 
 - If Windows features are enabled during install, Windows may need a restart before WSL import succeeds.
