@@ -22,6 +22,7 @@ C:\DwemerDistro\
   DwemerDistroUpdater.exe
   Uninstall.exe
   Uninstall Distro.bat
+  Update Launcher.bat
   Installer\
     Uninstaller.exe
     unins000.exe
@@ -69,8 +70,11 @@ The install root also includes:
 
 - `C:\DwemerDistro\Manual WSL Uninstall.txt`
 - `C:\DwemerDistro\Uninstall Distro.bat`
+- `C:\DwemerDistro\Update Launcher.bat`
 
 `Uninstall Distro.bat` is the fallback manual WSL removal entrypoint if `Uninstall.exe` cannot unregister `DwemerAI4Skyrim3` automatically.
+
+`Update Launcher.bat` is the recovery update entrypoint if a broken launcher release prevents the normal in-app **Update Launcher** button from opening. It downloads the latest `DwemerDistro-win-x64.zip` release, backs up the current launcher files under `C:\DwemerDistro\LauncherBackup`, and replaces `DwemerDistro.exe` and `DwemerDistroUpdater.exe`.
 
 If the user checks the delete option, `C:\DwemerDistro\Distro` is removed after a successful WSL import. That folder contains both the initial WSL tar and the old resources/tools content.
 
@@ -83,8 +87,9 @@ The installed runtime automation uses:
 
 - `C:\DwemerDistro\Installer\DwemerDistroPrereq.exe`
 - `C:\DwemerDistro\Installer\DwemerDistroActions.bat`
+- `C:\DwemerDistro\Installer\UpdateLauncher.ps1`
 
-The prerequisite helper handles WSL preparation and compatibility/restart reporting. The batch script handles WSL import, cleanup, desktop shortcut creation, hiding Inno internal uninstall files, and WSL unregister on uninstall.
+The prerequisite helper handles WSL preparation and compatibility/restart reporting. The batch script handles WSL import, cleanup, desktop shortcut creation, hiding Inno internal uninstall files, and WSL unregister on uninstall. The launcher recovery script updates the launcher without starting the launcher UI.
 
 ## Build
 
@@ -100,6 +105,7 @@ The script stages:
 - `DwemerDistro-Launcher\src\DwemerDistro.Updater` as `DwemerDistroUpdater.exe`
 - `DwemerDistro-Installer\src\UninstallLauncher\UninstallLauncher.cs` as `Uninstall.exe`
 - `DwemerDistro-Installer\src\PrereqHelper\DwemerDistroPrereq.cs` as `DwemerDistroPrereq.exe`
+- `DwemerDistro-Installer\scripts\UpdateLauncher.ps1`
 - `DwemerAI4Skyrim3\DwemerAI4Skyrim3.tar` into the staged `Distro` folder
 - selected resources from `DwemerAI4Skyrim3` into the same staged `Distro` folder
 - `DwemerDistro-Installer\scripts\DwemerDistroActions.bat`

@@ -70,11 +70,14 @@ Source: "..\staging\Support\DwemerDistroPrereq.exe"; DestDir: "{app}\Installer";
 Source: "..\staging\Support\DwemerDistroPrereq.exe"; DestDir: "{tmp}"; Flags: dontcopy
 Source: "..\assets\Manual WSL Uninstall.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\Uninstall Distro.bat"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\assets\Update Launcher.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\staging\Distro\*"; DestDir: "{app}\Distro"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: ShouldInstallWsl
 Source: "..\scripts\DwemerDistroActions.bat"; DestDir: "{app}\Installer"; Flags: ignoreversion
+Source: "..\scripts\UpdateLauncher.ps1"; DestDir: "{app}\Installer"; Flags: ignoreversion
 
 [Icons]
 Name: "{commonprograms}\DwemerDistro\DwemerDistro"; Filename: "{app}\{#LauncherExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\{#LauncherExeName}"
+Name: "{commonprograms}\DwemerDistro\Update Launcher"; Filename: "{app}\Update Launcher.bat"; WorkingDir: "{app}"; IconFilename: "{app}\{#LauncherExeName}"
 
 [Run]
 Filename: "{app}\Installer\DwemerDistroActions.bat"; Parameters: "install ""{app}"" ""DwemerAI4Skyrim3"" ""{code:GetInstallWslFlag}"" ""{code:GetCleanupDistroFlag}"""; StatusMsg: "Configuring DwemerDistro WSL image..."; Flags: waituntilterminated runasoriginaluser; Check: ShouldInstallWsl
@@ -85,10 +88,13 @@ Type: files; Name: "{userdesktop}\DwemerDistro.lnk"
 Type: files; Name: "{commondesktop}\DwemerDistro.lnk"
 Type: files; Name: "{app}\Manual WSL Uninstall.txt"
 Type: files; Name: "{app}\Uninstall Distro.bat"
+Type: files; Name: "{app}\Update Launcher.bat"
 Type: files; Name: "{app}\Logs\install.log"
 Type: files; Name: "{app}\Logs\bootstrap.log"
 Type: files; Name: "{app}\Logs\uninstall.log"
 Type: files; Name: "{app}\Logs\windows-features.log"
+Type: files; Name: "{app}\Logs\launcher-recovery-update.log"
+Type: filesandordirs; Name: "{app}\LauncherBackup"
 
 [Code]
 var
