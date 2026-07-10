@@ -184,6 +184,40 @@ function Build-UninstallWrapper {
     }
 }
 
+function Build-PrereqHelper {
+    $source = Join-Path $installerRoot "src\PrereqHelper\DwemerDistroPrereq.cs"
+    $output = Join-Path $stagingRoot "Support\DwemerDistroPrereq.exe"
+    if (-not (Test-Path -LiteralPath $source)) {
+        throw "Prerequisite helper source not found: $source"
+    }
+
+    $compiler = Resolve-CSharpCompiler
+    if (-not $compiler) {
+        throw "C# compiler not found. Expected .NET Framework csc.exe to build the DwemerDistroPrereq.exe helper."
+    }
+
+    $arguments = @(
+        "/nologo",
+        "/target:exe",
+        "/optimize+",
+        "/platform:anycpu",
+        "/reference:System.dll",
+        "/reference:System.Core.dll",
+        "/out:$output"
+    )
+
+    $icon = Join-Path $stagingRoot "Distro\Misc\ddistro.ico"
+    if (Test-Path -LiteralPath $icon) {
+        $arguments += "/win32icon:$icon"
+    }
+
+    $arguments += $source
+    & $compiler @arguments
+    if ($LASTEXITCODE -ne 0) {
+        throw "Prerequisite helper build failed."
+    }
+}
+
 $tarSource = Join-Path $repoRoot "DwemerAI4Skyrim3\DwemerAI4Skyrim3.tar"
 if (-not (Test-Path -LiteralPath $tarSource)) {
     throw "WSL tar payload not found: $tarSource"
@@ -203,6 +237,7 @@ Copy-Item -LiteralPath $tarSource -Destination (Join-Path $stagingRoot "Distro\D
 Copy-Resources
 $launcherExeName = Copy-Launcher
 Build-UninstallWrapper
+Build-PrereqHelper
 
 $tarLength = (Get-Item -LiteralPath $tarSource).Length
 $enableDiskSpanning = if ($tarLength -gt $maxSingleInnoSetupBytes) { "yes" } else { "no" }

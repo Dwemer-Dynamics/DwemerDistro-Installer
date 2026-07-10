@@ -6,8 +6,8 @@ The installer is for the initial install path:
 
 - installs the launcher files
 - optionally installs the combined `Distro` folder with the WSL tar and distro tools/resources
-- uses a single installed batch script to enable/check WSL Windows features when run as administrator
-- uses that same batch script to import the WSL distro as the original Windows user
+- prepares WSL automatically with an elevated helper using `wsl --install --no-distribution`
+- imports the WSL distro as the original Windows user
 - offers a final installer checkbox to create a desktop shortcut to the launcher
 
 Launcher-only auto-updates should be handled by the launcher/updater system later, not by re-shipping the 3.7GB WSL tar.
@@ -19,6 +19,7 @@ The installer defaults to:
 ```text
 C:\DwemerDistro\
   DwemerDistro.exe
+  DwemerDistroUpdater.exe
   Uninstall.exe
   Uninstall Distro.bat
   Installer\
@@ -47,23 +48,22 @@ It looks like:
 ```text
 DwemerDistro WSL Setup
 
+[x] Prepare WSL automatically (recommended)
 [x] Install WSL DwemerDistro
 [ ] Cleanup unused distro files after install
 
 WSL import location:
 C:\DwemerDistro\WSL\DwemerAI4Skyrim3
 
-The launcher is installed separately from the WSL distro.
-Uncheck WSL import for a launcher-only install.
-WSL Windows features must be enabled, Windows may need a restart before import succeeds.
-Ensure these Windows features are enabled:
-Virtual Machine Platform
-Windows Hypervisor Platform
-Windows Subsystem for Linux
+DwemerDistro can prepare Windows Subsystem for Linux automatically without PowerShell or Ubuntu.
+Windows may need a restart before import can continue. If that happens, restart Windows and run this installer again.
+After WSL is ready, this installer imports its own DwemerAI4Skyrim3 distro.
 If DwemerAI4Skyrim3 is already registered for this Windows user, the import step will be skipped.
 ```
 
 If the user unchecks WSL import, the installer warns and then installs only the launcher, the single installer batch script, and uninstall support. It does not extract the `Distro` folder, enable/check WSL Windows features, or import `DwemerAI4Skyrim3`.
+
+If the user leaves automatic WSL preparation checked, the installer runs the elevated prerequisite helper before extracting the large distro payload. If Windows enables new WSL components and requires a reboot, setup stops with a restart message so the user can reboot and rerun the same installer. If virtualization is unavailable or disabled, setup stops with a specific BIOS/UEFI virtualization message.
 
 The install root also includes:
 
@@ -79,29 +79,32 @@ Installer and uninstall steps write to `C:\DwemerDistro\Logs\install.log`.
 The final installer page includes a checked-by-default option to create a desktop shortcut for `DwemerDistro.exe`.
 That shortcut is created on the installing user's desktop.
 
-The installed runtime automation now uses a single batch file:
+The installed runtime automation uses:
 
+- `C:\DwemerDistro\Installer\DwemerDistroPrereq.exe`
 - `C:\DwemerDistro\Installer\DwemerDistroActions.bat`
 
-That one script handles WSL install, cleanup, desktop shortcut creation, hiding Inno internal uninstall files, and WSL unregister on uninstall.
+The prerequisite helper handles WSL preparation and compatibility/restart reporting. The batch script handles WSL import, cleanup, desktop shortcut creation, hiding Inno internal uninstall files, and WSL unregister on uninstall.
 
 ## Build
 
 Install Inno Setup 6, then run:
 
 ```powershell
-.\DwemerDistro-Installer\scripts\Build-Installer.ps1 -LauncherSource Python
+.\DwemerDistro-Installer\scripts\Build-Installer.ps1
 ```
 
 The script stages:
 
-- `DwemerDistro-Launcher\dist\DwemerDistro.exe`
+- `DwemerDistro-Launcher\src\DwemerDistro.Launcher.Wpf` as `DwemerDistro.exe`
+- `DwemerDistro-Launcher\src\DwemerDistro.Updater` as `DwemerDistroUpdater.exe`
 - `DwemerDistro-Installer\src\UninstallLauncher\UninstallLauncher.cs` as `Uninstall.exe`
+- `DwemerDistro-Installer\src\PrereqHelper\DwemerDistroPrereq.cs` as `DwemerDistroPrereq.exe`
 - `DwemerAI4Skyrim3\DwemerAI4Skyrim3.tar` into the staged `Distro` folder
 - selected resources from `DwemerAI4Skyrim3` into the same staged `Distro` folder
 - `DwemerDistro-Installer\scripts\DwemerDistroActions.bat`
 
-The launcher is installed directly into the install root as `C:\DwemerDistro\DwemerDistro.exe`. The user-facing uninstaller is installed beside it as `C:\DwemerDistro\Uninstall.exe` and also as `C:\DwemerDistro\Installer\Uninstaller.exe`; Inno Setup's generated `unins*.exe` and `unins*.dat` files stay under `C:\DwemerDistro\Installer` so Windows Apps/Programs uninstall entries continue to work normally. Those internal `unins*` files are hidden after install so `Uninstaller.exe` is the visible entry point.
+The launcher is installed directly into the install root as `C:\DwemerDistro\DwemerDistro.exe`, with `C:\DwemerDistro\DwemerDistroUpdater.exe` beside it for launcher self-updates. The user-facing uninstaller is installed beside them as `C:\DwemerDistro\Uninstall.exe` and also as `C:\DwemerDistro\Installer\Uninstaller.exe`; Inno Setup's generated `unins*.exe` and `unins*.dat` files stay under `C:\DwemerDistro\Installer` so Windows Apps/Programs uninstall entries continue to work normally. Those internal `unins*` files are hidden after install so `Uninstaller.exe` is the visible entry point.
 
 Output goes to:
 
@@ -111,15 +114,15 @@ DwemerDistro-Installer\dist\
 
 The current 3.7GB tar payload should still attempt a single setup exe. The build script automatically enables Inno Setup disk spanning only if the tar payload is larger than `4,200,000,000` bytes, matching Inno Setup's documented requirement for very large compressed installs. If disk spanning is enabled, output will be a setup exe plus `setup-*.bin` files that must be kept together.
 
-## WPF Launcher Build Option
+## Python Fallback Build Option
 
-Once the WPF launcher reaches parity, build the setup with:
+If you explicitly need the old launcher for comparison, build the setup with:
 
 ```powershell
-.\DwemerDistro-Installer\scripts\Build-Installer.ps1 -LauncherSource Wpf
+.\DwemerDistro-Installer\scripts\Build-Installer.ps1 -LauncherSource Python
 ```
 
-That publishes the WPF launcher self-contained into the staged `Launcher` folder before compiling the installer. The compiled setup still installs the launcher into the base install folder.
+Otherwise, the default build path publishes the WPF launcher and updater self-contained into the staged `Launcher` folder before compiling the installer.
 
 For launcher releases that are built with GitHub Actions-injected values, such as managed service tokens, download the release zip and build from that artifact instead of republishing locally:
 
@@ -129,7 +132,7 @@ For launcher releases that are built with GitHub Actions-injected values, such a
 
 ## Notes
 
-- If Windows features are enabled during install, Windows may need a restart before WSL import succeeds.
+- If Windows features are enabled during install, setup stops before payload extraction and asks the user to restart Windows before rerunning the installer.
 - The bootstrap skips WSL import if `DwemerAI4Skyrim3` is already registered.
 - Uninstall shows a warning, then runs `wsl --unregister DwemerAI4Skyrim3`. This deletes the WSL distro data.
 - If a standard user installed the distro via an elevated admin account mismatch, WSL may only see the distro from the original installing Windows account. The install log will note that case and show the manual command.

@@ -66,6 +66,8 @@ Name: "{app}\Installer"
 Source: "..\staging\Launcher\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\staging\Support\Uninstall.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\staging\Support\Uninstall.exe"; DestDir: "{app}\Installer"; DestName: "Uninstaller.exe"; Flags: ignoreversion
+Source: "..\staging\Support\DwemerDistroPrereq.exe"; DestDir: "{app}\Installer"; Flags: ignoreversion
+Source: "..\staging\Support\DwemerDistroPrereq.exe"; DestDir: "{tmp}"; Flags: dontcopy
 Source: "..\assets\Manual WSL Uninstall.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\Uninstall Distro.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\staging\Distro\*"; DestDir: "{app}\Distro"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: ShouldInstallWsl
@@ -91,6 +93,7 @@ Type: files; Name: "{app}\Logs\windows-features.log"
 [Code]
 var
   WslSetupPage: TWizardPage;
+  PrepareWslCheckBox: TNewCheckBox;
   InstallWslCheckBox: TNewCheckBox;
   DeleteDistroFolderCheckBox: TNewCheckBox;
   CreateDesktopShortcutCheckBox: TNewCheckBox;
@@ -99,6 +102,10 @@ var
 
 procedure UpdateWslSetupControls();
 begin
+  if PrepareWslCheckBox <> nil then begin
+    PrepareWslCheckBox.Enabled := InstallWslCheckBox.Checked;
+  end;
+
   if DeleteDistroFolderCheckBox <> nil then begin
     DeleteDistroFolderCheckBox.Enabled := InstallWslCheckBox.Checked;
     if not InstallWslCheckBox.Checked then begin
@@ -121,10 +128,19 @@ begin
       'Choose how the initial WSL distro should be installed.'
     );
 
+  PrepareWslCheckBox := TNewCheckBox.Create(WslSetupPage);
+  PrepareWslCheckBox.Parent := WslSetupPage.Surface;
+  PrepareWslCheckBox.Left := 0;
+  PrepareWslCheckBox.Top := 0;
+  PrepareWslCheckBox.Width := WslSetupPage.SurfaceWidth;
+  PrepareWslCheckBox.Height := ScaleY(24);
+  PrepareWslCheckBox.Caption := 'Prepare WSL automatically (recommended)';
+  PrepareWslCheckBox.Checked := True;
+
   InstallWslCheckBox := TNewCheckBox.Create(WslSetupPage);
   InstallWslCheckBox.Parent := WslSetupPage.Surface;
   InstallWslCheckBox.Left := 0;
-  InstallWslCheckBox.Top := 0;
+  InstallWslCheckBox.Top := ScaleY(30);
   InstallWslCheckBox.Width := WslSetupPage.SurfaceWidth;
   InstallWslCheckBox.Height := ScaleY(24);
   InstallWslCheckBox.Caption := 'Install WSL DwemerDistro';
@@ -134,7 +150,7 @@ begin
   DeleteDistroFolderCheckBox := TNewCheckBox.Create(WslSetupPage);
   DeleteDistroFolderCheckBox.Parent := WslSetupPage.Surface;
   DeleteDistroFolderCheckBox.Left := 0;
-  DeleteDistroFolderCheckBox.Top := ScaleY(34);
+  DeleteDistroFolderCheckBox.Top := ScaleY(60);
   DeleteDistroFolderCheckBox.Width := WslSetupPage.SurfaceWidth;
   DeleteDistroFolderCheckBox.Height := ScaleY(24);
   DeleteDistroFolderCheckBox.Caption := 'Cleanup unused distro files after install';
@@ -143,24 +159,20 @@ begin
   WslLocationLabel := TNewStaticText.Create(WslSetupPage);
   WslLocationLabel.Parent := WslSetupPage.Surface;
   WslLocationLabel.Left := 0;
-  WslLocationLabel.Top := ScaleY(76);
+  WslLocationLabel.Top := ScaleY(96);
   WslLocationLabel.Width := WslSetupPage.SurfaceWidth;
   WslLocationLabel.Height := ScaleY(40);
 
   WslNotesLabel := TNewStaticText.Create(WslSetupPage);
   WslNotesLabel.Parent := WslSetupPage.Surface;
   WslNotesLabel.Left := 0;
-  WslNotesLabel.Top := ScaleY(126);
+  WslNotesLabel.Top := ScaleY(142);
   WslNotesLabel.Width := WslSetupPage.SurfaceWidth;
   WslNotesLabel.Height := ScaleY(130);
   WslNotesLabel.Caption :=
-    'The launcher is installed separately from the WSL distro.' + #13#10 + #13#10 +
-    'Uncheck WSL import for a launcher-only install.' + #13#10 + #13#10 +
-    'WSL Windows features must be enabled, Windows may need a restart before import succeeds.' + #13#10 + #13#10 +
-    'Ensure these Windows features are enabled:' + #13#10 +
-    'Virtual Machine Platform' + #13#10 +
-    'Windows Hypervisor Platform' + #13#10 +
-    'Windows Subsystem for Linux' + #13#10 + #13#10 +
+    'DwemerDistro can prepare Windows Subsystem for Linux automatically without PowerShell or Ubuntu.' + #13#10 + #13#10 +
+    'Windows may need a restart before import can continue. If that happens, restart Windows and run this installer again.' + #13#10 + #13#10 +
+    'After WSL is ready, this installer imports its own DwemerAI4Skyrim3 distro.' + #13#10 + #13#10 +
     'If DwemerAI4Skyrim3 is already registered for this Windows user, the import step will be skipped.';
 
   CreateDesktopShortcutCheckBox := TNewCheckBox.Create(WizardForm);
@@ -215,6 +227,14 @@ begin
           mbConfirmation,
           MB_YESNO
         ) = IDYES;
+    end else if (PrepareWslCheckBox <> nil) and not PrepareWslCheckBox.Checked then begin
+      Result :=
+        MsgBox(
+          'Automatic WSL preparation is disabled. Continue only if WSL2 is already installed and ready on this PC.' + #13#10 + #13#10 +
+          'Continue without automatic WSL preparation?',
+          mbConfirmation,
+          MB_YESNO
+        ) = IDYES;
     end;
   end;
 
@@ -243,6 +263,14 @@ begin
   end;
 end;
 
+function ShouldPrepareWsl(): Boolean;
+begin
+  Result := ShouldInstallWsl();
+  if Result and (PrepareWslCheckBox <> nil) then begin
+    Result := PrepareWslCheckBox.Checked;
+  end;
+end;
+
 function ShouldDeleteDistroFolderAfterImport(): Boolean;
 begin
   Result := False;
@@ -267,6 +295,68 @@ begin
   end else begin
     Result := '0';
   end;
+end;
+
+function RunWslPrerequisiteHelper(): Integer;
+var
+  ResultCode: Integer;
+  PrereqPath: String;
+  Params: String;
+begin
+  ExtractTemporaryFile('DwemerDistroPrereq.exe');
+  PrereqPath := ExpandConstant('{tmp}\DwemerDistroPrereq.exe');
+  Params := 'prepare-wsl "' + ExpandConstant('{app}') + '"';
+  Log('Running WSL prerequisite helper: ' + PrereqPath + ' ' + Params);
+
+  if not Exec(PrereqPath, Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then begin
+    Log('Failed to start WSL prerequisite helper. System error: ' + IntToStr(ResultCode));
+    Result := -1;
+    exit;
+  end;
+
+  Log('WSL prerequisite helper exit code: ' + IntToStr(ResultCode));
+  Result := ResultCode;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  PrereqExitCode: Integer;
+begin
+  Result := '';
+  if not ShouldPrepareWsl() then begin
+    exit;
+  end;
+
+  PrereqExitCode := RunWslPrerequisiteHelper();
+  if PrereqExitCode = 0 then begin
+    exit;
+  end;
+
+  if PrereqExitCode = 10 then begin
+    NeedsRestart := True;
+    Result :=
+      'DwemerDistro prepared WSL, but Windows must restart before the DwemerAI4Skyrim3 distro can be imported.' + #13#10 + #13#10 +
+      'Restart Windows, then run this installer again.';
+    exit;
+  end;
+
+  if PrereqExitCode = 21 then begin
+    Result :=
+      'DwemerDistro requires a supported 64-bit Windows version with WSL2 support.' + #13#10 + #13#10 +
+      'Install current Windows updates, then run this installer again.';
+    exit;
+  end;
+
+  if PrereqExitCode = 22 then begin
+    Result :=
+      'DwemerDistro could not prepare WSL because virtualization appears to be unavailable or disabled.' + #13#10 + #13#10 +
+      'Enable Intel VT-x or AMD-V/SVM in BIOS/UEFI, then run this installer again.';
+    exit;
+  end;
+
+  Result :=
+    'DwemerDistro could not prepare WSL automatically.' + #13#10 + #13#10 +
+    'Check ' + ExpandConstant('{app}\Logs\install.log') + ' for details, then run this installer again.';
 end;
 
 function IsWslDistroRegistered(const DistroName: String): Boolean;

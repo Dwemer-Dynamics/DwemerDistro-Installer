@@ -25,7 +25,6 @@ if /I not "%INSTALL_WSL%"=="1" (
     exit /b 0
 )
 
-call :ensure_features
 call :run_wsl_update
 call :import_distro
 if errorlevel 1 exit /b %errorlevel%
