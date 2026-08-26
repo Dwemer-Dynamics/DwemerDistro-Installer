@@ -249,6 +249,7 @@ rm -rf -- /tmp/* /var/tmp/*
             forbidden_server_paths_absent = $true
             application_databases_absent = $true
             server_manager_installed = $true
+            netcat_available = $true
         }
     }
     $manifest | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $outputManifest -Encoding utf8

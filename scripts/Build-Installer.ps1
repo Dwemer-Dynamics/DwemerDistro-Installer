@@ -91,6 +91,9 @@ function Assert-EmptyDistroPayload {
     if ($manifest.distro_core.dirty -ne $false) {
         throw "Release installers require a payload built from a clean distro-core commit."
     }
+    if ($manifest.validation.netcat_available -ne $true) {
+        throw "Release installers require a payload that verifies the netcat runtime dependency."
+    }
 
     $actualHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $TarPath).Hash.ToLowerInvariant()
     if ($actualHash -ne [string]$manifest.payload.sha256) {
