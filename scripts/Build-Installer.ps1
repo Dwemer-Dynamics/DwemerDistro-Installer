@@ -4,6 +4,8 @@ param(
 
     [string]$Version = "1.0",
     [string]$LauncherReleaseZip,
+    [string]$DistroTarPath,
+    [string]$DistroResourcePath,
     [switch]$SkipWpfPublish
 )
 
@@ -74,19 +76,69 @@ function Reset-Staging {
         (Join-Path $stagingFull "Support") | Out-Null
 }
 
+function Assert-EmptyDistroPayload {
+    param([Parameter(Mandatory = $true)][string]$TarPath)
+
+    $manifestPath = "$TarPath.manifest.json"
+    if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+        throw "Empty distro manifest not found: $manifestPath. Build the payload with Prepare-EmptyDistroPayload.ps1."
+    }
+
+    $manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json
+    if ($manifest.schema_version -ne 1) {
+        throw "Unsupported distro payload manifest schema: $($manifest.schema_version)"
+    }
+    if ($manifest.distro_core.dirty -ne $false) {
+        throw "Release installers require a payload built from a clean distro-core commit."
+    }
+
+    $actualHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $TarPath).Hash.ToLowerInvariant()
+    if ($actualHash -ne [string]$manifest.payload.sha256) {
+        throw "Distro payload SHA-256 does not match its manifest."
+    }
+
+    $servers = @($manifest.server_status.servers)
+    foreach ($product in @("herika", "stobe", "dialectic")) {
+        $server = @($servers | Where-Object product -eq $product)
+        if ($server.Count -ne 1 -or $server[0].state -ne "not-installed" -or $server[0].database_present -ne $false) {
+            throw "Distro payload manifest does not prove that '$product' is absent."
+        }
+    }
+
+    $forbiddenPrefixes = @(
+        "var/www/html/HerikaServer",
+        "var/www/html/StobeServer",
+        "var/www/html/DialecticServer",
+        "var/www/html/data/dwemer.sql",
+        "HerikaServer.lnk"
+    )
+    & tar.exe -tf $TarPath | ForEach-Object {
+        $entry = ($_ -replace "^\./", "").TrimEnd("/")
+        foreach ($prefix in $forbiddenPrefixes) {
+            if ($entry -eq $prefix -or $entry.StartsWith("$prefix/", [StringComparison]::Ordinal)) {
+                throw "Distro payload contains forbidden server content: $entry"
+            }
+        }
+    }
+    if ($LASTEXITCODE -ne 0) {
+        throw "Could not inspect the distro tar layout."
+    }
+
+    Write-Host "Validated empty distro payload: $actualHash" -ForegroundColor Green
+}
+
 function Copy-Resources {
-    $sourceRoot = Join-Path $repoRoot "DwemerAI4Skyrim3"
     $resourceRoot = Join-Path $stagingRoot "Distro"
 
     foreach ($name in @("README.txt", "Manual Start Server.bat", "Manual Update Server.bat")) {
-        $source = Join-Path $sourceRoot $name
+        $source = Join-Path $distroResourceRoot $name
         if (Test-Path -LiteralPath $source) {
             Copy-Item -LiteralPath $source -Destination $resourceRoot -Force
         }
     }
 
     foreach ($name in @("Tools", "Misc")) {
-        $source = Join-Path $sourceRoot $name
+        $source = Join-Path $distroResourceRoot $name
         if (Test-Path -LiteralPath $source) {
             Copy-Item -LiteralPath $source -Destination $resourceRoot -Recurse -Force
         }
@@ -218,10 +270,29 @@ function Build-PrereqHelper {
     }
 }
 
-$tarSource = Join-Path $repoRoot "DwemerAI4Skyrim3\DwemerAI4Skyrim3.tar"
+$tarSource = if ([string]::IsNullOrWhiteSpace($DistroTarPath)) {
+    Join-Path $repoRoot "DwemerAI4Skyrim3\DwemerAI4Skyrim3.tar"
+}
+else {
+    [IO.Path]::GetFullPath($DistroTarPath)
+}
+
+$distroResourceRoot = if ([string]::IsNullOrWhiteSpace($DistroResourcePath)) {
+    Join-Path $repoRoot "DwemerAI4Skyrim3"
+}
+else {
+    [IO.Path]::GetFullPath($DistroResourcePath)
+}
+
+$requiredResource = Join-Path $distroResourceRoot "Misc\ddistro.ico"
+if (-not (Test-Path -LiteralPath $requiredResource -PathType Leaf)) {
+    throw "DwemerDistro installer resources are missing: $requiredResource. Use -DistroResourcePath when building outside the monorepo layout."
+}
+
 if (-not (Test-Path -LiteralPath $tarSource)) {
     throw "WSL tar payload not found: $tarSource"
 }
+Assert-EmptyDistroPayload -TarPath $tarSource
 
 $iscc = Resolve-Iscc
 if (-not $iscc) {

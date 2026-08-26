@@ -10,7 +10,9 @@ The installer is for the initial install path:
 - imports the WSL distro as the original Windows user
 - offers a final installer checkbox to create a desktop shortcut to the launcher
 
-Launcher-only auto-updates should be handled by the launcher/updater system later, not by re-shipping the 3.7GB WSL tar.
+Launcher-only auto-updates should be handled by the launcher/updater system later, not by re-shipping the WSL tar.
+
+Fresh WSL payloads contain the shared distro runtime but no game servers or application databases. Quickstart lets the user choose CHIM, Stobe, and Dialectic independently, and the launcher can install, repair, update, uninstall, or reinstall each server later.
 
 ## Default Layout
 
@@ -96,8 +98,19 @@ The prerequisite helper handles WSL preparation and compatibility/restart report
 Install Inno Setup 6, then run:
 
 ```powershell
-.\DwemerDistro-Installer\scripts\Build-Installer.ps1
+.\scripts\Prepare-EmptyDistroPayload.ps1 `
+  -SourceTarPath C:\path\to\DwemerAI4Skyrim3.tar `
+  -DistroCorePath C:\path\to\dwemerdistro `
+  -OutputTarPath .\dist\DwemerDistro-empty.tar
+
+.\scripts\Build-Installer.ps1 `
+  -DistroTarPath .\dist\DwemerDistro-empty.tar `
+  -DistroResourcePath C:\path\to\DwemerAI4Skyrim3
 ```
+
+The payload preparation script imports the source tar into an isolated temporary WSL distribution, updates the distro core, purges all three game servers and their databases through `ddistro_server`, validates the exported tar, and writes a SHA-256 manifest beside it. The release installer rejects a missing manifest, a hash mismatch, any included server/database, or a payload built from a dirty distro-core worktree.
+
+`-DistroResourcePath` is optional in the normal monorepo layout. Set it explicitly for isolated worktrees so installer icons, helper tools, and manual launch/update files come from the intended `DwemerAI4Skyrim3` resource folder.
 
 The script stages:
 
@@ -106,7 +119,7 @@ The script stages:
 - `DwemerDistro-Installer\src\UninstallLauncher\UninstallLauncher.cs` as `Uninstall.exe`
 - `DwemerDistro-Installer\src\PrereqHelper\DwemerDistroPrereq.cs` as `DwemerDistroPrereq.exe`
 - `DwemerDistro-Installer\scripts\UpdateLauncher.ps1`
-- `DwemerAI4Skyrim3\DwemerAI4Skyrim3.tar` into the staged `Distro` folder
+- the validated empty-server WSL tar selected by `-DistroTarPath` into the staged `Distro` folder
 - selected resources from `DwemerAI4Skyrim3` into the same staged `Distro` folder
 - `DwemerDistro-Installer\scripts\DwemerDistroActions.bat`
 
@@ -118,7 +131,7 @@ Output goes to:
 DwemerDistro-Installer\dist\
 ```
 
-The current 3.7GB tar payload should still attempt a single setup exe. The build script automatically enables Inno Setup disk spanning only if the tar payload is larger than `4,200,000,000` bytes, matching Inno Setup's documented requirement for very large compressed installs. If disk spanning is enabled, output will be a setup exe plus `setup-*.bin` files that must be kept together.
+The build script automatically enables Inno Setup disk spanning only if the tar payload is larger than `4,200,000,000` bytes, matching Inno Setup's documented requirement for very large compressed installs. If disk spanning is enabled, output will be a setup exe plus `setup-*.bin` files that must be kept together.
 
 ## Python Fallback Build Option
 
