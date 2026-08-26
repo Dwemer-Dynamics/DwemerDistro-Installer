@@ -180,6 +180,11 @@ find /home/dwemer/dwemerdistro/bin /home/dwemer/dwemerdistro/etc -type f -exec s
 sed -i 's/\r$//' /home/dwemer/dwemerdistro/update.sh /home/dwemer/dwemerdistro/.version.txt
 chmod +x /home/dwemer/dwemerdistro/update.sh /home/dwemer/dwemerdistro/bin/*
 /home/dwemer/dwemerdistro/update.sh
+if ! command -v nc >/dev/null 2>&1; then
+    apt-get update
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends netcat-openbsd
+fi
+command -v nc >/dev/null 2>&1
 find /etc/postgresql -mindepth 3 -maxdepth 3 -type f -name postgresql.conf -print -quit | grep -q .
 sed -ri 's/^[#[:space:]]*port[[:space:]]*=.*/port = 55432/' /etc/postgresql/*/main/postgresql.conf
 DDISTRO_POSTGRES_PORT=55432 /usr/local/bin/ddistro_server uninstall herika --confirm PURGE-HERIKA
@@ -205,6 +210,7 @@ test ! -e /var/www/html/DialecticServer
 test ! -e /var/www/html/data/dwemer.sql
 test -x /usr/local/bin/ddistro_server
 test -x /etc/start_env
+command -v nc >/dev/null 2>&1
 service apache2 stop >/dev/null 2>&1 || true
 service postgresql stop >/dev/null 2>&1 || true
 find /etc/postgresql -mindepth 3 -maxdepth 3 -type f -name postgresql.conf -print -quit | grep -q .
