@@ -94,6 +94,18 @@ function Assert-EmptyDistroPayload {
     if ($manifest.validation.netcat_available -ne $true) {
         throw "Release installers require a payload that verifies the netcat runtime dependency."
     }
+    if ($manifest.validation.dashboard_installed -ne $true -or
+        $manifest.dashboard.commit -notmatch '^[0-9a-f]{40}$') {
+        throw "Release installers require a payload with a verified Dwemer-Dashboard checkout."
+    }
+    if ($manifest.validation.portable_pgvector -ne $true -or
+        $manifest.validation.pgvector_load_test_passed -ne $true -or
+        $manifest.pgvector.cpu_target -ne "x86-64" -or
+        $manifest.pgvector.library -notmatch '^/usr/lib/postgresql/[0-9]+/lib/vector\.so$' -or
+        $manifest.pgvector.sha256 -notmatch '^[0-9a-f]{64}$' -or
+        $manifest.pgvector.sha256 -eq '2fa5a5778d11c3df5536c316792814eacde2847deaacc34daa48083f9fc10eae') {
+        throw "Release installers require a prebuilt, load-tested portable pgvector extension."
+    }
 
     $actualHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $TarPath).Hash.ToLowerInvariant()
     if ($actualHash -ne [string]$manifest.payload.sha256) {
@@ -113,10 +125,19 @@ function Assert-EmptyDistroPayload {
         "var/www/html/StobeServer",
         "var/www/html/DialecticServer",
         "var/www/html/data/dwemer.sql",
+        "var/www/html/HerikaServer - Shortcut.lnk",
         "HerikaServer.lnk"
     )
+    $dashboardFound = $false
+    $pgvectorFound = $false
     & tar.exe -tf $TarPath | ForEach-Object {
         $entry = ($_ -replace "^\./", "").TrimEnd("/")
+        if ($entry -eq "var/www/html/Dwemer-Dashboard/index.php") {
+            $dashboardFound = $true
+        }
+        if ($entry -eq $manifest.pgvector.library.TrimStart('/')) {
+            $pgvectorFound = $true
+        }
         foreach ($prefix in $forbiddenPrefixes) {
             if ($entry -eq $prefix -or $entry.StartsWith("$prefix/", [StringComparison]::Ordinal)) {
                 throw "Distro payload contains forbidden server content: $entry"
@@ -125,6 +146,12 @@ function Assert-EmptyDistroPayload {
     }
     if ($LASTEXITCODE -ne 0) {
         throw "Could not inspect the distro tar layout."
+    }
+    if (-not $dashboardFound) {
+        throw "Distro payload is missing Dwemer-Dashboard/index.php."
+    }
+    if (-not $pgvectorFound) {
+        throw "Distro payload is missing its validated pgvector library."
     }
 
     Write-Host "Validated empty distro payload: $actualHash" -ForegroundColor Green

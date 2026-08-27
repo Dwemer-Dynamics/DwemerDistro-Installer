@@ -7,6 +7,10 @@ param(
     [string]$DistroCorePath,
 
     [Parameter(Mandatory = $true)]
+    [ValidatePattern('^[0-9a-f]{40}$')]
+    [string]$DashboardCommit,
+
+    [Parameter(Mandatory = $true)]
     [string]$OutputTarPath,
 
     [string]$DistributionName = "DwemerDistro-BaseBuild-$PID",
@@ -46,15 +50,19 @@ function Get-WslDistributions {
 function Invoke-StagingBash {
     param([Parameter(Mandatory = $true)][string]$Command)
 
+    # Pass script text as data so WSL's outer shell cannot expand expressions before bash runs it.
+    $encodedCommand = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Command.Replace("`r", "")))
     Invoke-NativeChecked -FilePath "wsl.exe" `
-        -ArgumentList @("--distribution", $DistributionName, "--user", "root", "--", "bash", "-lc", $Command) `
+        -ArgumentList @("--distribution", $DistributionName, "--user", "root", "--", "bash", "-lc", "echo $encodedCommand | base64 -d | bash") `
         -FailureMessage "Staging distro command failed"
 }
 
 function Convert-ToWslPath {
     param([Parameter(Mandatory = $true)][string]$WindowsPath)
 
-    $result = & wsl.exe --distribution $DistributionName --user root -- wslpath -a $WindowsPath
+    # WSL's command-line shell consumes unquoted backslashes in paths without spaces.
+    $normalizedPath = $WindowsPath.Replace('\', '/')
+    $result = & wsl.exe --distribution $DistributionName --user root -- wslpath -a $normalizedPath
     if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($result)) {
         throw "Could not convert to a WSL path: $WindowsPath"
     }
@@ -89,11 +97,16 @@ function Assert-TarLayout {
         "var/www/html/StobeServer",
         "var/www/html/DialecticServer",
         "var/www/html/data/dwemer.sql",
+        "var/www/html/HerikaServer - Shortcut.lnk",
         "HerikaServer.lnk"
     )
 
+    $dashboardFound = $false
     & tar.exe -tf $TarPath | ForEach-Object {
         $entry = ($_ -replace "^\./", "").TrimEnd("/")
+        if ($entry -eq "var/www/html/Dwemer-Dashboard/index.php") {
+            $dashboardFound = $true
+        }
         foreach ($prefix in $forbiddenPrefixes) {
             if ($entry -eq $prefix -or $entry.StartsWith("$prefix/", [StringComparison]::Ordinal)) {
                 throw "Exported payload contains forbidden server content: $entry"
@@ -102,6 +115,9 @@ function Assert-TarLayout {
     }
     if ($LASTEXITCODE -ne 0) {
         throw "Could not inspect exported distro tar."
+    }
+    if (-not $dashboardFound) {
+        throw "Exported payload is missing Dwemer-Dashboard/index.php."
     }
 }
 
@@ -160,6 +176,7 @@ if ((Get-WslDistributions) -contains $DistributionName) {
 $registered = $false
 $succeeded = $false
 $serverStatus = $null
+$pgvector = $null
 $sourceHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $sourceTar).Hash.ToLowerInvariant()
 
 try {
@@ -180,6 +197,20 @@ find /home/dwemer/dwemerdistro/bin /home/dwemer/dwemerdistro/etc -type f -exec s
 sed -i 's/\r$//' /home/dwemer/dwemerdistro/update.sh /home/dwemer/dwemerdistro/.version.txt
 chmod +x /home/dwemer/dwemerdistro/update.sh /home/dwemer/dwemerdistro/bin/*
 /home/dwemer/dwemerdistro/update.sh
+# Dashboard is part of the base, not an optional game server. Pin its source so
+# this payload does not depend on a successful first-run network update.
+rm -rf -- /var/www/html/Dwemer-Dashboard
+git init /var/www/html/Dwemer-Dashboard
+git -C /var/www/html/Dwemer-Dashboard remote add origin https://github.com/Dwemer-Dynamics/Dwemer-Dashboard.git
+git -C /var/www/html/Dwemer-Dashboard fetch --depth 1 origin '$DashboardCommit'
+git -C /var/www/html/Dwemer-Dashboard checkout -B main FETCH_HEAD
+git -C /var/www/html/Dwemer-Dashboard config branch.main.remote origin
+git -C /var/www/html/Dwemer-Dashboard config branch.main.merge refs/heads/main
+test "`$(git -C /var/www/html/Dwemer-Dashboard rev-parse HEAD)" = '$DashboardCommit'
+test -s /var/www/html/Dwemer-Dashboard/index.php
+php -l /var/www/html/Dwemer-Dashboard/index.php
+chown -R dwemer:www-data /var/www/html/Dwemer-Dashboard
+chmod -R 775 /var/www/html/Dwemer-Dashboard
 if ! command -v nc >/dev/null 2>&1; then
     apt-get update
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends netcat-openbsd
@@ -187,10 +218,11 @@ fi
 command -v nc >/dev/null 2>&1
 find /etc/postgresql -mindepth 3 -maxdepth 3 -type f -name postgresql.conf -print -quit | grep -q .
 sed -ri 's/^[#[:space:]]*port[[:space:]]*=.*/port = 55432/' /etc/postgresql/*/main/postgresql.conf
+/usr/local/bin/ensure_portable_pgvector
 DDISTRO_POSTGRES_PORT=55432 /usr/local/bin/ddistro_server uninstall herika --confirm PURGE-HERIKA
 DDISTRO_POSTGRES_PORT=55432 /usr/local/bin/ddistro_server uninstall stobe --confirm PURGE-STOBE
 DDISTRO_POSTGRES_PORT=55432 /usr/local/bin/ddistro_server uninstall dialectic --confirm PURGE-DIALECTIC
-rm -f -- /HerikaServer.lnk /var/www/html/data/dwemer.sql
+rm -f -- /HerikaServer.lnk '/var/www/html/HerikaServer - Shortcut.lnk' /var/www/html/data/dwemer.sql
 rm -rf -- /tmp/dwemer-pgvector-portable.* /tmp/stobe_database_bootstrap.out /tmp/dialectic_database_bootstrap.out
 "@
 
@@ -202,6 +234,32 @@ rm -rf -- /tmp/dwemer-pgvector-portable.* /tmp/stobe_database_bootstrap.out /tmp
     $serverStatus = (($statusJson -join "`n") | ConvertFrom-Json)
     Assert-EmptyServerState -Status $serverStatus
 
+    # Validate the extension in a rolled-back transaction, leaving no bundled mod database.
+    Invoke-StagingBash -Command @'
+set -euo pipefail
+sudo -u postgres psql -X -p 55432 -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+BEGIN;
+CREATE EXTENSION IF NOT EXISTS vector;
+LOAD 'vector';
+SELECT 1 / CASE WHEN ('[1,2,3]'::vector <-> '[4,6,3]'::vector) = 5 THEN 1 ELSE 0 END AS vector_distance_check;
+ROLLBACK;
+SQL
+'@
+    $pgvectorJson = Invoke-StagingBash -Command @'
+set -euo pipefail
+library="$(pg_config --pkglibdir)/vector.so"
+test -s "$library"
+hash="$(sha256sum "$library" | awk '{print $1}')"
+test "$hash" != 2fa5a5778d11c3df5536c316792814eacde2847deaacc34daa48083f9fc10eae
+producer="$(readelf --debug-dump=info "$library" | awk '/DW_AT_producer/ { if (!seen++) print }')"
+case " $producer " in
+    *' -march=x86-64 '*) ;;
+    *) echo 'pgvector does not prove a generic x86-64 build.' >&2; exit 1 ;;
+esac
+printf '{"library":"%s","sha256":"%s","cpu_target":"x86-64"}\n' "$library" "$hash"
+'@
+    $pgvector = (($pgvectorJson -join "`n") | ConvertFrom-Json)
+
     Invoke-StagingBash -Command @"
 set -e
 test ! -e /var/www/html/HerikaServer
@@ -210,6 +268,9 @@ test ! -e /var/www/html/DialecticServer
 test ! -e /var/www/html/data/dwemer.sql
 test -x /usr/local/bin/ddistro_server
 test -x /etc/start_env
+test -s /var/www/html/Dwemer-Dashboard/index.php
+command -v apache2 >/dev/null 2>&1
+command -v php >/dev/null 2>&1
 command -v nc >/dev/null 2>&1
 service apache2 stop >/dev/null 2>&1 || true
 service postgresql stop >/dev/null 2>&1 || true
@@ -239,6 +300,11 @@ rm -rf -- /tmp/* /var/tmp/*
             commit = $coreCommit
             dirty = $coreDirty
         }
+        dashboard = [ordered]@{
+            repository = "https://github.com/Dwemer-Dynamics/Dwemer-Dashboard.git"
+            commit = $DashboardCommit
+        }
+        pgvector = $pgvector
         payload = [ordered]@{
             filename = $outputFile.Name
             size_bytes = $outputFile.Length
@@ -250,6 +316,9 @@ rm -rf -- /tmp/* /var/tmp/*
             application_databases_absent = $true
             server_manager_installed = $true
             netcat_available = $true
+            dashboard_installed = $true
+            portable_pgvector = $true
+            pgvector_load_test_passed = $true
         }
     }
     $manifest | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $outputManifest -Encoding utf8

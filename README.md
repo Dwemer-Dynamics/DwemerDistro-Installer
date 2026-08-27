@@ -101,6 +101,7 @@ Install Inno Setup 6, then run:
 .\scripts\Prepare-EmptyDistroPayload.ps1 `
   -SourceTarPath C:\path\to\DwemerAI4Skyrim3.tar `
   -DistroCorePath C:\path\to\dwemerdistro `
+  -DashboardCommit <verified-40-character-Dashboard-main-commit> `
   -OutputTarPath .\dist\DwemerDistro-empty.tar
 
 .\scripts\Build-Installer.ps1 `
@@ -108,7 +109,9 @@ Install Inno Setup 6, then run:
   -DistroResourcePath C:\path\to\DwemerAI4Skyrim3
 ```
 
-The payload preparation script imports the source tar into an isolated temporary WSL distribution, updates the distro core, purges all three game servers and their databases through `ddistro_server`, validates the exported tar, and writes a SHA-256 manifest beside it. The release installer rejects a missing manifest, a hash mismatch, any included server/database, or a payload built from a dirty distro-core worktree.
+The payload preparation script imports the source tar into an isolated temporary WSL distribution, updates the distro core, installs the specified Dwemer-Dashboard commit, and purges all three game servers and their databases through `ddistro_server`. Dashboard and the shared Apache/PHP/PostgreSQL runtime remain installed. It validates the exported tar and writes a SHA-256 manifest beside it, including the Dashboard commit. The release installer rejects a missing manifest, a hash mismatch, a missing Dashboard, any included game server/database, or a payload built from a dirty distro-core worktree.
+
+Payload preparation also runs the existing portable-pgvector repair before export, verifies its generic x86-64 compiler target, and tests extension loading and a vector-distance query in a rolled-back PostgreSQL transaction. The manifest records the extension hash and validation results. Installer builds reject payloads without this proof, including the known CPU-specific binary, so users do not need to compile its replacement during their first mod installation.
 
 `-DistroResourcePath` is optional in the normal monorepo layout. Set it explicitly for isolated worktrees so installer icons, helper tools, and manual launch/update files come from the intended `DwemerAI4Skyrim3` resource folder.
 
