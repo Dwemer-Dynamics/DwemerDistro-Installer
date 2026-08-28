@@ -34,15 +34,23 @@ internal static class DwemerDistroPrereq
 
     private static int Main(string[] args)
     {
-        if (args.Length < 2 || !args[0].Equals("prepare-wsl", StringComparison.OrdinalIgnoreCase))
+        bool checkDistro = args.Length == 3 &&
+            args[0].Equals("check-distro", StringComparison.OrdinalIgnoreCase) &&
+            args[2].Equals("DwemerAI4Skyrim3", StringComparison.OrdinalIgnoreCase);
+        if (!checkDistro && (args.Length != 2 || !args[0].Equals("prepare-wsl", StringComparison.OrdinalIgnoreCase)))
         {
             Console.Error.WriteLine("Usage: DwemerDistroPrereq.exe prepare-wsl <install-root>");
+            Console.Error.WriteLine("       DwemerDistroPrereq.exe check-distro <install-root> DwemerAI4Skyrim3");
             return InvalidArguments;
         }
 
         try
         {
             InitLog(args[1]);
+            if (checkDistro)
+            {
+                return CheckDistroRegistration(args[2]);
+            }
             return PrepareWsl();
         }
         catch (Exception ex)
@@ -58,6 +66,26 @@ internal static class DwemerDistroPrereq
             Console.Error.WriteLine(ex.Message);
             return WslPrepareFailed;
         }
+    }
+
+    // Return status to batch callers; never parse WSL's UTF-16 output with cmd.exe's for /f.
+    private static int CheckDistroRegistration(string distroName)
+    {
+        CommandResult result = Run("wsl.exe", "--list --quiet");
+        if (result.ExitCode != 0)
+        {
+            Log("ERROR: WSL registrations could not be read. No import or cleanup will be attempted.");
+            return WslPrepareFailed;
+        }
+
+        foreach (string line in result.StandardOutput.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (line.Trim().Equals(distroName, StringComparison.OrdinalIgnoreCase))
+            {
+                return 10; // Registered, including a same-name distro at a different location.
+            }
+        }
+        return Success; // Not registered.
     }
 
     private static int PrepareWsl()

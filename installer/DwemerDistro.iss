@@ -25,6 +25,9 @@ AppSupportURL={#AppUrl}
 AppUpdatesURL={#AppUrl}
 DefaultDirName=C:\DwemerDistro
 DefaultGroupName=DwemerDistro
+; The WSL ownership guard supports only local, absolute, non-redirected paths.
+AllowUNCPath=no
+AllowNetworkDrive=no
 DisableProgramGroupPage=yes
 OutputDir=..\dist
 OutputBaseFilename=DwemerDistroInstaller
@@ -80,7 +83,7 @@ Name: "{commonprograms}\DwemerDistro\DwemerDistro"; Filename: "{app}\{#LauncherE
 Name: "{commonprograms}\DwemerDistro\Update Launcher"; Filename: "{app}\Update Launcher.bat"; WorkingDir: "{app}"; IconFilename: "{app}\{#LauncherExeName}"
 
 [Run]
-Filename: "{app}\Installer\DwemerDistroActions.bat"; Parameters: "install ""{app}"" ""DwemerAI4Skyrim3"" ""{code:GetInstallWslFlag}"" ""{code:GetCleanupDistroFlag}"""; StatusMsg: "Configuring DwemerDistro WSL image..."; Flags: waituntilterminated runasoriginaluser; Check: ShouldInstallWsl
+; The WSL install step runs from CurStepChanged(ssPostInstall) so its exit code is checked.
 Filename: "{app}\Installer\DwemerDistroActions.bat"; Parameters: "hide-inno ""{app}\Installer"""; Flags: waituntilterminated runhidden
 
 [UninstallDelete]
@@ -105,6 +108,9 @@ var
   CreateDesktopShortcutCheckBox: TNewCheckBox;
   WslLocationLabel: TNewStaticText;
   WslNotesLabel: TNewStaticText;
+  WslImportFailed: Boolean;
+  WslImportStartFailed: Boolean;
+  WslImportExitCode: Integer;
 
 procedure UpdateWslSetupControls();
 begin
@@ -187,11 +193,34 @@ begin
   CreateDesktopShortcutCheckBox.Top := WizardForm.FinishedLabel.Top + WizardForm.FinishedLabel.Height + ScaleY(16);
   CreateDesktopShortcutCheckBox.Width := WizardForm.FinishedPage.ClientWidth - CreateDesktopShortcutCheckBox.Left;
   CreateDesktopShortcutCheckBox.Height := ScaleY(24);
-  CreateDesktopShortcutCheckBox.Caption := 'Create a Desktop shortcut for DwemerDistro';
+  CreateDesktopShortcutCheckBox.Caption := 'Create a Desktop shortcut for all users';
   CreateDesktopShortcutCheckBox.Checked := True;
   CreateDesktopShortcutCheckBox.Visible := False;
 
   UpdateWslSetupControls();
+end;
+
+function GetWslImportFailureDetails(): String;
+begin
+  if WslImportStartFailed then begin
+    Result := 'The WSL setup step could not be started (error code ' + IntToStr(WslImportExitCode) + ').';
+  end else begin
+    Result := 'The WSL setup step failed with exit code ' + IntToStr(WslImportExitCode) + '.';
+  end;
+  Result := Result + #13#10 + 'Log file: ' + ExpandConstant('{app}\Logs\install.log');
+end;
+
+{ A failed import must never be presented as a completed setup. }
+procedure ApplyWslImportFailureToFinishedPage();
+begin
+  WizardForm.FinishedHeadingLabel.Caption := 'Setup finished with errors';
+  WizardForm.FinishedLabel.Height :=
+    WizardForm.FinishedPage.ClientHeight - WizardForm.FinishedLabel.Top;
+  WizardForm.FinishedLabel.Caption :=
+    'The DwemerDistro launcher was installed, but WSL setup for DwemerAI4Skyrim3 did not finish.' + #13#10 + #13#10 +
+    GetWslImportFailureDetails() + #13#10 + #13#10 +
+    'The launcher files were kept. No Desktop shortcut was created.' + #13#10 +
+    'Check the log, then start the installed launcher to retry or run this installer again.';
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
@@ -203,14 +232,18 @@ begin
   end;
 
   if CreateDesktopShortcutCheckBox <> nil then begin
-    CreateDesktopShortcutCheckBox.Visible := CurPageID = wpFinished;
+    CreateDesktopShortcutCheckBox.Visible := (CurPageID = wpFinished) and not WslImportFailed;
+  end;
+
+  if (CurPageID = wpFinished) and WslImportFailed then begin
+    ApplyWslImportFailureToFinishedPage();
   end;
 end;
 
 procedure CreateDesktopShortcut();
 begin
   CreateShellLink(
-    ExpandConstant('{userdesktop}\DwemerDistro.lnk'),
+    ExpandConstant('{commondesktop}\DwemerDistro.lnk'),
     'Launch DwemerDistro',
     ExpandConstant('{app}\{#LauncherExeName}'),
     '',
@@ -245,6 +278,7 @@ begin
   end;
 
   if (CurPageID = wpFinished) and
+     not WslImportFailed and
      (CreateDesktopShortcutCheckBox <> nil) and
      CreateDesktopShortcutCheckBox.Checked then begin
     try
@@ -282,15 +316,6 @@ begin
   Result := False;
   if DeleteDistroFolderCheckBox <> nil then begin
     Result := DeleteDistroFolderCheckBox.Checked;
-  end;
-end;
-
-function GetInstallWslFlag(Param: String): String;
-begin
-  if ShouldInstallWsl() then begin
-    Result := '1';
-  end else begin
-    Result := '0';
   end;
 end;
 
@@ -365,119 +390,152 @@ begin
     'Check ' + ExpandConstant('{app}\Logs\install.log') + ' for details, then run this installer again.';
 end;
 
-function IsWslDistroRegistered(const DistroName: String): Boolean;
+function RunWslInstallActions(): Boolean;
 var
-  ResultCode: Integer;
-  FindParams: String;
-begin
-  FindParams :=
-    '/C "wsl.exe -l -q | findstr /I /X /C:"""' + DistroName + '""" >nul"';
-  if not Exec(ExpandConstant('{sys}\cmd.exe'), FindParams, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then begin
-    Log('Failed to query registered WSL distros. System error: ' + IntToStr(ResultCode));
-    Result := False;
-    exit;
-  end;
-
-  Result := ResultCode = 0;
-end;
-
-function RunWslCommand(const Params: String; const AcceptExitCode: Integer): Boolean;
-var
+  ActionsPath: String;
+  Params: String;
+  ShowCmd: Integer;
   ResultCode: Integer;
 begin
-  Log('Running wsl.exe ' + Params);
-  if not Exec(ExpandConstant('{sys}\wsl.exe'), Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then begin
-    Log('Failed to start wsl.exe. System error: ' + IntToStr(ResultCode));
+  ActionsPath := ExpandConstant('{app}\Installer\DwemerDistroActions.bat');
+  Params :=
+    'install "' + ExpandConstant('{app}') + '" "DwemerAI4Skyrim3" "1" "' +
+    GetCleanupDistroFlag('') + '"';
+
+  if WizardSilent then begin
+    ShowCmd := SW_HIDE;
+  end else begin
+    ShowCmd := SW_SHOWNORMAL;
+  end;
+
+  Log('Running WSL install actions: ' + ActionsPath + ' ' + Params);
+
+  { ExecAsOriginalUser keeps the imported distro registered to the original user. }
+  if not ExecAsOriginalUser(ActionsPath, Params, ExpandConstant('{app}'), ShowCmd,
+    ewWaitUntilTerminated, ResultCode) then begin
+    WslImportStartFailed := True;
+    WslImportExitCode := ResultCode;
+    Log('Failed to start WSL install actions. System error: ' + IntToStr(ResultCode));
     Result := False;
     exit;
   end;
 
-  Log('wsl.exe exit code: ' + IntToStr(ResultCode));
-  Result := ResultCode = AcceptExitCode;
+  WslImportExitCode := ResultCode;
+  Log('WSL install actions exit code: ' + IntToStr(ResultCode));
+  Result := (ResultCode = 0);
 end;
 
-function UnregisterInstalledWslDistro(): Boolean;
+{ Runs after the files are installed, so the launcher stays in place for a retry. }
+procedure CurStepChanged(CurStep: TSetupStep);
 var
-  DistroName: String;
-  DistroPath: String;
-  WslRoot: String;
+  ImportSucceeded: Boolean;
 begin
-  DistroName := 'DwemerAI4Skyrim3';
-  DistroPath := ExpandConstant('{app}\WSL\' + DistroName);
-  WslRoot := ExpandConstant('{app}\WSL');
-
-  if not DirExists(DistroPath) then begin
-    Log('WSL distro path not found under install root. Skipping unregister.');
-    Result := True;
+  if CurStep <> ssPostInstall then begin
     exit;
   end;
 
-  Log('Running wsl --shutdown before unregister.');
-  RunWslCommand('--shutdown', 0);
-
-  Log('Terminating ' + DistroName + ' before unregister.');
-  RunWslCommand('--terminate "' + DistroName + '"', 0);
-
-  Log('Unregistering ' + DistroName + '.');
-  if not RunWslCommand('--unregister "' + DistroName + '"', 0) then begin
-    MsgBox(
-      'The WSL distro "' + DistroName + '" could not be unregistered automatically.' + #13#10 + #13#10 +
-      'The uninstall has been canceled so the distro is not left behind.' + #13#10 + #13#10 +
-      'Try closing any running DwemerDistro sessions and run the uninstaller again.',
-      mbCriticalError,
-      MB_OK
-    );
-    Result := False;
+  if not ShouldInstallWsl() then begin
     exit;
   end;
 
-  if IsWslDistroRegistered(DistroName) then begin
-    MsgBox(
-      'The WSL distro "' + DistroName + '" is still registered after the uninstall attempt.' + #13#10 + #13#10 +
-      'The uninstall has been canceled so the distro is not left behind.',
-      mbCriticalError,
-      MB_OK
-    );
-    Result := False;
+  WizardForm.StatusLabel.Caption := 'Configuring DwemerDistro WSL image...';
+  WizardForm.FilenameLabel.Caption := '';
+
+  try
+    ImportSucceeded := RunWslInstallActions();
+  except
+    ImportSucceeded := False;
+    WslImportStartFailed := True;
+    WslImportExitCode := -1;
+    Log('Unexpected error while running WSL install actions: ' + GetExceptionMessage);
+  end;
+
+  if ImportSucceeded then begin
     exit;
   end;
 
-  Log(DistroName + ' was unregistered successfully.');
+  WslImportFailed := True;
 
-  if DirExists(DistroPath) then begin
-    if DelTree(DistroPath, True, True, True) then begin
-      Log('Deleted WSL distro folder: ' + DistroPath);
-    end else begin
-      Log('WARNING: Could not delete WSL distro folder: ' + DistroPath);
-    end;
+  if CreateDesktopShortcutCheckBox <> nil then begin
+    CreateDesktopShortcutCheckBox.Checked := False;
+    CreateDesktopShortcutCheckBox.Visible := False;
   end;
 
-  if DirExists(WslRoot) then begin
-    if RemoveDir(WslRoot) then begin
-      Log('Deleted empty WSL root folder: ' + WslRoot);
-    end;
+  ApplyWslImportFailureToFinishedPage();
+
+  if WizardSilent then begin
+    exit;
   end;
 
-  Result := True;
+  MsgBox(
+    'DwemerDistro could not finish WSL setup for DwemerAI4Skyrim3.' + #13#10 + #13#10 +
+    GetWslImportFailureDetails() + #13#10 + #13#10 +
+    'The launcher files were kept. Check the log, then retry from the installed launcher or run setup again:' + #13#10 +
+    ExpandConstant('{app}\{#LauncherExeName}'),
+    mbError,
+    MB_OK
+  );
+end;
+
+function GetCustomSetupExitCode(): Integer;
+begin
+  Result := 0;
+  if WslImportFailed then begin
+    Result := 1;
+  end;
+end;
+
+{ All entry points use the same helper; initialization must never delete WSL data. }
+function CheckUninstallOwnership(): Integer;
+var
+  HelperPath: String;
+  ResultCode: Integer;
+begin
+  HelperPath := ExpandConstant('{app}\Uninstall.exe');
+  if not Exec(HelperPath, '--check-distro', ExpandConstant('{app}'),
+    SW_HIDE, ewWaitUntilTerminated, ResultCode) then begin
+    Log('Could not run the WSL ownership guard. Uninstall stopped.');
+    Result := 20;
+    exit;
+  end;
+  Result := ResultCode;
 end;
 
 function InitializeUninstall(): Boolean;
+var
+  OwnershipCode: Integer;
 begin
+  OwnershipCode := CheckUninstallOwnership();
+  Result := (OwnershipCode = 0) or ((OwnershipCode = 10) and not UninstallSilent);
+  if not Result then begin
+    Log('Uninstall stopped: ownership is unknown, or silent removal would leave owned distro data.');
+    if not UninstallSilent then
+      MsgBox('Uninstall stopped because WSL ownership could not be verified.' + #13#10 + #13#10 +
+        'No distro was removed. Run Uninstall Distro.bat from the Windows account that installed it, then try again.',
+        mbError, MB_OK);
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  ResultCode: Integer;
+begin
+  if CurUninstallStep <> usUninstall then
+    exit;
+
+  { This event runs after Inno's confirmation and app-close cancel points, before file removal. }
   if UninstallSilent then begin
-    Result := True;
+    if CheckUninstallOwnership() <> 0 then
+      RaiseException('WSL ownership changed. Uninstall stopped without removing distro data.');
     exit;
   end;
 
-  Result :=
-    MsgBox(
-      'Uninstalling DwemerDistro will unregister the WSL distro "DwemerAI4Skyrim3".' + #13#10 + #13#10 +
-      'This permanently deletes the Linux distro data under the DwemerDistro WSL install folder, including installed components and local server changes stored inside that distro.' + #13#10 + #13#10 +
-      'Continue uninstall?',
-      mbConfirmation,
-      MB_YESNO
-    ) = IDYES;
+  if not Exec(ExpandConstant('{app}\Uninstall.exe'), '--remove-distro',
+    ExpandConstant('{app}'), SW_SHOWNORMAL, ewWaitUntilTerminated, ResultCode) then
+    RaiseException('The WSL ownership guard could not start. Uninstall stopped.');
 
-  if Result then begin
-    Result := UnregisterInstalledWslDistro();
-  end;
+  if ResultCode = 2 then
+    Abort;
+  if ResultCode <> 0 then
+    RaiseException('WSL cleanup was not completed safely. Uninstall stopped; remaining files were kept.');
 end;

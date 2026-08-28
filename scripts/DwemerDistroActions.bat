@@ -15,6 +15,7 @@ set "INSTALL_ROOT=%~f2"
 set "DISTRO_NAME=%~3"
 set "INSTALL_WSL=%~4"
 set "CLEANUP_DISTRO=%~5"
+if /I not "%DISTRO_NAME%"=="DwemerAI4Skyrim3" exit /b 1
 call :init_log "%INSTALL_ROOT%"
 call :log "Starting DwemerDistro install actions."
 call :log "Install root: %INSTALL_ROOT%"
@@ -25,12 +26,12 @@ if /I not "%INSTALL_WSL%"=="1" (
     exit /b 0
 )
 
-call :run_wsl_update
 call :import_distro
 if errorlevel 1 exit /b %errorlevel%
 
 if /I "%CLEANUP_DISTRO%"=="1" (
     call :cleanup_distro
+    if errorlevel 1 exit /b !ERRORLEVEL!
 )
 
 call :log "Install actions complete."
@@ -70,37 +71,13 @@ exit /b 0
 
 :uninstall
 set "INSTALL_ROOT=%~f2"
-set "DISTRO_NAME=%~3"
-call :init_log "%INSTALL_ROOT%"
-call :log "Starting DwemerDistro uninstall cleanup."
-call :log "Install root: %INSTALL_ROOT%"
-call :log "Target WSL distro: %DISTRO_NAME%"
-
-where wsl.exe >nul 2>&1
-if errorlevel 1 (
-    call :log "wsl.exe was not found. Skipping WSL unregister."
-    exit /b 0
+if /I not "%~3"=="DwemerAI4Skyrim3" exit /b 1
+if not exist "%INSTALL_ROOT%\Uninstall.exe" (
+    echo The guarded uninstaller is missing. No distro was removed.
+    exit /b 1
 )
-
-call :test_distro_exists "%DISTRO_NAME%"
-if not "!DISTRO_EXISTS!"=="1" (
-    call :log "%DISTRO_NAME% is not registered for this Windows user/context. Nothing to unregister."
-    call :log "If the distro was installed under a different Windows account, unregister it from that account with: wsl --unregister %DISTRO_NAME%"
-    exit /b 0
-)
-
-call :log "Terminating %DISTRO_NAME% before unregister."
-call :run_and_log wsl.exe --terminate "%DISTRO_NAME%"
-
-call :log "Unregistering %DISTRO_NAME%. This deletes the distro data."
-call :run_and_log wsl.exe --unregister "%DISTRO_NAME%"
-if errorlevel 1 (
-    call :log "ERROR: wsl --unregister failed with exit code %ERRORLEVEL%."
-    exit /b %ERRORLEVEL%
-)
-
-call :log "%DISTRO_NAME% unregistered successfully."
-exit /b 0
+start "" /wait "%INSTALL_ROOT%\Uninstall.exe" --remove-distro
+exit /b %ERRORLEVEL%
 
 :import_distro
 set "DISTRO_DIR=%INSTALL_ROOT%\Distro"
@@ -108,11 +85,8 @@ set "TAR_PATH=%DISTRO_DIR%\%DISTRO_NAME%.tar"
 set "WSL_ROOT=%INSTALL_ROOT%\WSL"
 set "DISTRO_ROOT=%WSL_ROOT%\%DISTRO_NAME%"
 
-if not exist "%DISTRO_DIR%" mkdir "%DISTRO_DIR%" >nul 2>&1
-if not exist "%WSL_ROOT%" mkdir "%WSL_ROOT%" >nul 2>&1
-if not exist "%DISTRO_ROOT%" mkdir "%DISTRO_ROOT%" >nul 2>&1
-
 call :test_distro_exists "%DISTRO_NAME%"
+if errorlevel 1 exit /b %ERRORLEVEL%
 if "!DISTRO_EXISTS!"=="1" (
     call :log "%DISTRO_NAME% is already registered. Skipping WSL import."
     exit /b 0
@@ -123,6 +97,9 @@ if not exist "%TAR_PATH%" (
     exit /b 3
 )
 
+if not exist "%WSL_ROOT%" mkdir "%WSL_ROOT%" >nul 2>&1
+if not exist "%DISTRO_ROOT%" mkdir "%DISTRO_ROOT%" >nul 2>&1
+call :run_wsl_update
 call :log "Importing %DISTRO_NAME% from %TAR_PATH%."
 call :run_and_log wsl.exe --import "%DISTRO_NAME%" "%DISTRO_ROOT%" "%TAR_PATH%" --version 2
 if errorlevel 1 (
@@ -131,12 +108,19 @@ if errorlevel 1 (
     exit /b %ERRORLEVEL%
 )
 
+call :test_distro_exists "%DISTRO_NAME%"
+if errorlevel 1 exit /b %ERRORLEVEL%
+if not "!DISTRO_EXISTS!"=="1" (
+    call :log "ERROR: WSL import returned without registering %DISTRO_NAME%."
+    exit /b 1
+)
 call :log "%DISTRO_NAME% imported successfully."
 exit /b 0
 
 :cleanup_distro
 set "DISTRO_DIR=%INSTALL_ROOT%\Distro"
 call :test_distro_exists "%DISTRO_NAME%"
+if errorlevel 1 exit /b %ERRORLEVEL%
 if not "!DISTRO_EXISTS!"=="1" exit /b 0
 if not exist "%DISTRO_DIR%" exit /b 0
 if /I not "%DISTRO_DIR%"=="%INSTALL_ROOT%\Distro" (
@@ -196,9 +180,19 @@ exit /b %RUN_EXIT%
 
 :test_distro_exists
 set "DISTRO_EXISTS=0"
-for /f "usebackq delims=" %%D in (`wsl.exe -l -q 2^>nul`) do (
-    set "CURRENT_DISTRO=%%D"
-    if /I "!CURRENT_DISTRO!"=="%~1" set "DISTRO_EXISTS=1"
+if not exist "%~dp0DwemerDistroPrereq.exe" (
+    call :log "ERROR: The WSL registration helper is missing. No import or cleanup will be attempted."
+    exit /b 1
+)
+"%~dp0DwemerDistroPrereq.exe" check-distro "%INSTALL_ROOT%" "%~1"
+set "CHECK_EXIT=%ERRORLEVEL%"
+if "%CHECK_EXIT%"=="10" (
+    set "DISTRO_EXISTS=1"
+    exit /b 0
+)
+if not "%CHECK_EXIT%"=="0" (
+    call :log "ERROR: Could not verify WSL registrations. No import or cleanup will be attempted."
+    exit /b 1
 )
 exit /b 0
 

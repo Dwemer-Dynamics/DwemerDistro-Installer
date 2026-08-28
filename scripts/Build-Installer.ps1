@@ -4,6 +4,8 @@ param(
 
     [string]$Version = "1.0",
     [string]$LauncherReleaseZip,
+    [string]$DistroTarPath,
+    [string]$DistroResourcePath,
     [switch]$SkipWpfPublish
 )
 
@@ -74,22 +76,135 @@ function Reset-Staging {
         (Join-Path $stagingFull "Support") | Out-Null
 }
 
+function Assert-EmptyDistroPayload {
+    param([Parameter(Mandatory = $true)][string]$TarPath)
+
+    $manifestPath = "$TarPath.manifest.json"
+    if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+        throw "Empty distro manifest not found: $manifestPath. Build the payload with Prepare-EmptyDistroPayload.ps1."
+    }
+
+    $manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json
+    if ($manifest.schema_version -ne 1) {
+        throw "Unsupported distro payload manifest schema: $($manifest.schema_version)"
+    }
+    if ($manifest.distro_core.dirty -ne $false) {
+        throw "Release installers require a payload built from a clean distro-core commit."
+    }
+    if ($manifest.validation.netcat_available -ne $true) {
+        throw "Release installers require a payload that verifies the netcat runtime dependency."
+    }
+    if ($manifest.validation.inherited_host_keys_absent -ne $true -or
+        $manifest.validation.machine_id_empty -ne $true -or
+        $manifest.validation.fresh_identity_initializer_installed -ne $true) {
+        throw "Release installers require a payload prepared with fresh-install identities."
+    }
+    if ($manifest.validation.dashboard_installed -ne $true -or
+        $manifest.dashboard.commit -notmatch '^[0-9a-f]{40}$') {
+        throw "Release installers require a payload with a verified Dwemer-Dashboard checkout."
+    }
+    if ($manifest.validation.portable_pgvector -ne $true -or
+        $manifest.validation.pgvector_load_test_passed -ne $true -or
+        $manifest.pgvector.cpu_target -ne "x86-64" -or
+        $manifest.pgvector.library -notmatch '^/usr/lib/postgresql/[0-9]+/lib/vector\.so$' -or
+        $manifest.pgvector.sha256 -notmatch '^[0-9a-f]{64}$' -or
+        $manifest.pgvector.sha256 -eq '2fa5a5778d11c3df5536c316792814eacde2847deaacc34daa48083f9fc10eae') {
+        throw "Release installers require a prebuilt, load-tested portable pgvector extension."
+    }
+
+    $actualHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $TarPath).Hash.ToLowerInvariant()
+    if ($actualHash -ne [string]$manifest.payload.sha256) {
+        throw "Distro payload SHA-256 does not match its manifest."
+    }
+
+    $servers = @($manifest.server_status.servers)
+    foreach ($product in @("herika", "stobe", "dialectic")) {
+        $server = @($servers | Where-Object product -eq $product)
+        if ($server.Count -ne 1 -or $server[0].state -ne "not-installed" -or $server[0].database_present -ne $false) {
+            throw "Distro payload manifest does not prove that '$product' is absent."
+        }
+    }
+
+    $forbiddenPrefixes = @(
+        "var/www/html/HerikaServer",
+        "var/www/html/StobeServer",
+        "var/www/html/DialecticServer",
+        "var/www/html/data/dwemer.sql",
+        "var/www/html/HerikaServer - Shortcut.lnk",
+        "HerikaServer.lnk"
+    )
+    $dashboardFound = $false
+    $pgvectorFound = $false
+    $identityInitializerFound = $false
+    $freshImageMarkerFound = $false
+    & tar.exe -tf $TarPath | ForEach-Object {
+        $entry = ($_ -replace "^\./", "").TrimEnd("/")
+        if ($entry -eq "var/www/html/Dwemer-Dashboard/index.php") {
+            $dashboardFound = $true
+        }
+        if ($entry -eq $manifest.pgvector.library.TrimStart('/')) {
+            $pgvectorFound = $true
+        }
+        if ($entry -eq "usr/local/bin/initialize_fresh_distro") { $identityInitializerFound = $true }
+        if ($entry -eq "var/lib/dwemerdistro/fresh-image") { $freshImageMarkerFound = $true }
+        if ($entry -match '^etc/ssh/ssh_host_.*_key(\.pub)?$') {
+            throw "Distro payload contains an inherited SSH host key: $entry"
+        }
+        foreach ($prefix in $forbiddenPrefixes) {
+            if ($entry -eq $prefix -or $entry.StartsWith("$prefix/", [StringComparison]::Ordinal)) {
+                throw "Distro payload contains forbidden server content: $entry"
+            }
+        }
+    }
+    if ($LASTEXITCODE -ne 0) {
+        throw "Could not inspect the distro tar layout."
+    }
+    if (-not $dashboardFound) {
+        throw "Distro payload is missing Dwemer-Dashboard/index.php."
+    }
+    if (-not $pgvectorFound) {
+        throw "Distro payload is missing its validated pgvector library."
+    }
+    if (-not $identityInitializerFound -or -not $freshImageMarkerFound) {
+        throw "Distro payload is missing fresh-install identity initialization."
+    }
+    $machineId = & tar.exe -xOf $TarPath ./etc/machine-id
+    if ($LASTEXITCODE -ne 0 -or -not [string]::IsNullOrWhiteSpace(($machineId -join ""))) {
+        throw "Distro payload must contain an empty machine-id."
+    }
+
+    Write-Host "Validated empty distro payload: $actualHash" -ForegroundColor Green
+}
+
 function Copy-Resources {
-    $sourceRoot = Join-Path $repoRoot "DwemerAI4Skyrim3"
     $resourceRoot = Join-Path $stagingRoot "Distro"
 
     foreach ($name in @("README.txt", "Manual Start Server.bat", "Manual Update Server.bat")) {
-        $source = Join-Path $sourceRoot $name
+        $source = Join-Path $distroResourceRoot $name
         if (Test-Path -LiteralPath $source) {
             Copy-Item -LiteralPath $source -Destination $resourceRoot -Force
         }
     }
 
     foreach ($name in @("Tools", "Misc")) {
-        $source = Join-Path $sourceRoot $name
+        $source = Join-Path $distroResourceRoot $name
         if (Test-Path -LiteralPath $source) {
             Copy-Item -LiteralPath $source -Destination $resourceRoot -Recurse -Force
         }
+    }
+
+    # External resource copies may still contain the old name-only removal tools.
+    $toolsRoot = Join-Path $resourceRoot "Tools"
+    New-Item -ItemType Directory -Path $toolsRoot -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $installerRoot "assets\Legacy Uninstall Distro.bat") `
+        -Destination (Join-Path $toolsRoot "Uninstall Distro.bat") -Force
+    Copy-Item -LiteralPath (Join-Path $installerRoot "assets\Compact Distro.bat") `
+        -Destination (Join-Path $toolsRoot "Compact Distro.bat") -Force
+    $unsafeTools = Get-ChildItem -LiteralPath $resourceRoot -Recurse -File |
+        Where-Object { $_.Extension -in @(".bat", ".cmd", ".ps1") } |
+        Select-String -Pattern '(?i)--unregister\b'
+    if ($unsafeTools) {
+        throw "Distro resources contain an unguarded unregister command: $($unsafeTools.Path -join ', ')"
     }
 }
 
@@ -218,10 +333,29 @@ function Build-PrereqHelper {
     }
 }
 
-$tarSource = Join-Path $repoRoot "DwemerAI4Skyrim3\DwemerAI4Skyrim3.tar"
+$tarSource = if ([string]::IsNullOrWhiteSpace($DistroTarPath)) {
+    Join-Path $repoRoot "DwemerAI4Skyrim3\DwemerAI4Skyrim3.tar"
+}
+else {
+    [IO.Path]::GetFullPath($DistroTarPath)
+}
+
+$distroResourceRoot = if ([string]::IsNullOrWhiteSpace($DistroResourcePath)) {
+    Join-Path $repoRoot "DwemerAI4Skyrim3"
+}
+else {
+    [IO.Path]::GetFullPath($DistroResourcePath)
+}
+
+$requiredResource = Join-Path $distroResourceRoot "Misc\ddistro.ico"
+if (-not (Test-Path -LiteralPath $requiredResource -PathType Leaf)) {
+    throw "DwemerDistro installer resources are missing: $requiredResource. Use -DistroResourcePath when building outside the monorepo layout."
+}
+
 if (-not (Test-Path -LiteralPath $tarSource)) {
     throw "WSL tar payload not found: $tarSource"
 }
+Assert-EmptyDistroPayload -TarPath $tarSource
 
 $iscc = Resolve-Iscc
 if (-not $iscc) {

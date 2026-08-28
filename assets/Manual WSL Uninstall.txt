@@ -1,5 +1,9 @@
-wsl --terminate DwemerAI4Skyrim3
-wsl --unregister DwemerAI4Skyrim3
+For WSL-only removal, run "Uninstall Distro.bat" from this installation folder,
+using the Windows account that installed the distro.
 
-Run these commands in Command Prompt or PowerShell if the automated uninstall does not remove the distro.
-This removes the registered WSL distro and deletes its VHDX data.
+The guarded uninstaller checks the registered storage path before asking you
+to permanently delete all data inside this copy's distro. Choose No to cancel.
+A same-name distro stored elsewhere is kept. Uncertain ownership stops removal.
+
+If Uninstall.exe is missing, restore it from the installer before trying again.
+Do not unregister a distro by name alone: another installation may use that name.

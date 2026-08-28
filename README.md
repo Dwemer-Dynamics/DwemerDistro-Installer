@@ -8,9 +8,11 @@ The installer is for the initial install path:
 - optionally installs the combined `Distro` folder with the WSL tar and distro tools/resources
 - prepares WSL automatically with an elevated helper using `wsl --install --no-distribution`
 - imports the WSL distro as the original Windows user
-- offers a final installer checkbox to create a desktop shortcut to the launcher
+- offers a final installer checkbox to create an all-users desktop shortcut to the launcher
 
-Launcher-only auto-updates should be handled by the launcher/updater system later, not by re-shipping the 3.7GB WSL tar.
+Launcher-only auto-updates should be handled by the launcher/updater system later, not by re-shipping the WSL tar.
+
+Fresh WSL payloads contain the shared distro runtime but no game servers or application databases. Quickstart lets the user choose CHIM, Stobe, and Dialectic independently, and the launcher can install, repair, update, uninstall, or reinstall each server later.
 
 ## Default Layout
 
@@ -39,6 +41,8 @@ C:\DwemerDistro\WSL\DwemerAI4Skyrim3
 ```
 
 That avoids AppData and avoids putting the mutable WSL VHDX under `Program Files`.
+
+The install folder must be on a local drive. UNC paths and mapped network drives are rejected on the folder page, because the WSL ownership guard only recognizes local, absolute, non-redirected paths.
 
 ## Installer Wizard
 
@@ -72,7 +76,9 @@ The install root also includes:
 - `C:\DwemerDistro\Uninstall Distro.bat`
 - `C:\DwemerDistro\Update Launcher.bat`
 
-`Uninstall Distro.bat` is the fallback manual WSL removal entrypoint if `Uninstall.exe` cannot unregister `DwemerAI4Skyrim3` automatically.
+`Uninstall Distro.bat` is the WSL-only removal entrypoint. It uses the same ownership guard as `Uninstall.exe`; a missing helper does not fall back to name-only deletion.
+
+The legacy `Distro\Tools\Uninstall Distro.bat` entrypoint is replaced at build time with a wrapper for the same guarded helper. The old `Compact Distro.bat` now directs users to **Settings > Reclaim Distro Disk Space** instead of unregistering and reimporting a distro. Installer builds reject any remaining direct unregister command in copied resource scripts.
 
 `Update Launcher.bat` is the recovery update entrypoint if a broken launcher release prevents the normal in-app **Update Launcher** button from opening. It downloads the latest `DwemerDistro-win-x64.zip` release, backs up the current launcher files under `C:\DwemerDistro\LauncherBackup`, and replaces `DwemerDistro.exe` and `DwemerDistroUpdater.exe`.
 
@@ -81,7 +87,7 @@ If the user checks the delete option, `C:\DwemerDistro\Distro` is removed after 
 Installer and uninstall steps write to `C:\DwemerDistro\Logs\install.log`.
 
 The final installer page includes a checked-by-default option to create a desktop shortcut for `DwemerDistro.exe`.
-That shortcut is created on the installing user's desktop.
+That shortcut is created on the all-users (common) desktop, so it is visible to every Windows account on the PC and not only to the administrator who ran setup. Uninstall removes the all-users shortcut. Per-user shortcuts left by older installs may need to be removed by the account that created them.
 
 The installed runtime automation uses:
 
@@ -91,13 +97,29 @@ The installed runtime automation uses:
 
 The prerequisite helper handles WSL preparation and compatibility/restart reporting. The batch script handles WSL import, cleanup, desktop shortcut creation, hiding Inno internal uninstall files, and WSL unregister on uninstall. The launcher recovery script updates the launcher without starting the launcher UI.
 
+Registration detection uses the prerequisite helper's UTF-16-aware WSL reader, not batch text parsing. A failed registration check stops import and cleanup. The batch import step skips existing registrations before running its update/import actions, and a fresh import is checked again before reporting success. Failed import or cleanup leaves a clear incomplete-setup message and a nonzero silent-setup exit code; installed launcher files remain available for recovery.
+
 ## Build
 
 Install Inno Setup 6, then run:
 
 ```powershell
-.\DwemerDistro-Installer\scripts\Build-Installer.ps1
+.\scripts\Prepare-EmptyDistroPayload.ps1 `
+  -SourceTarPath C:\path\to\DwemerAI4Skyrim3.tar `
+  -DistroCorePath C:\path\to\dwemerdistro `
+  -DashboardCommit <verified-40-character-Dashboard-main-commit> `
+  -OutputTarPath .\dist\DwemerDistro-empty.tar
+
+.\scripts\Build-Installer.ps1 `
+  -DistroTarPath .\dist\DwemerDistro-empty.tar `
+  -DistroResourcePath C:\path\to\DwemerAI4Skyrim3
 ```
+
+The payload preparation script imports the source tar into an isolated temporary WSL distribution, updates the distro core, installs the specified Dwemer-Dashboard commit, and purges all three game servers and their databases through `ddistro_server`. Dashboard and the shared Apache/PHP/PostgreSQL runtime remain installed. It validates the exported tar and writes a SHA-256 manifest beside it, including the Dashboard commit. The release installer rejects a missing manifest, a hash mismatch, a missing Dashboard, any included game server/database, or a payload built from a dirty distro-core worktree.
+
+Payload preparation also runs the existing portable-pgvector repair before export, verifies its generic x86-64 compiler target, and tests extension loading and a vector-distance query in a rolled-back PostgreSQL transaction. The manifest records the extension hash and validation results. Installer builds reject payloads without this proof, including the known CPU-specific binary, so users do not need to compile its replacement during their first mod installation.
+
+`-DistroResourcePath` is optional in the normal monorepo layout. Set it explicitly for isolated worktrees so installer icons, helper tools, and manual launch/update files come from the intended `DwemerAI4Skyrim3` resource folder.
 
 The script stages:
 
@@ -106,7 +128,7 @@ The script stages:
 - `DwemerDistro-Installer\src\UninstallLauncher\UninstallLauncher.cs` as `Uninstall.exe`
 - `DwemerDistro-Installer\src\PrereqHelper\DwemerDistroPrereq.cs` as `DwemerDistroPrereq.exe`
 - `DwemerDistro-Installer\scripts\UpdateLauncher.ps1`
-- `DwemerAI4Skyrim3\DwemerAI4Skyrim3.tar` into the staged `Distro` folder
+- the validated empty-server WSL tar selected by `-DistroTarPath` into the staged `Distro` folder
 - selected resources from `DwemerAI4Skyrim3` into the same staged `Distro` folder
 - `DwemerDistro-Installer\scripts\DwemerDistroActions.bat`
 
@@ -118,7 +140,7 @@ Output goes to:
 DwemerDistro-Installer\dist\
 ```
 
-The current 3.7GB tar payload should still attempt a single setup exe. The build script automatically enables Inno Setup disk spanning only if the tar payload is larger than `4,200,000,000` bytes, matching Inno Setup's documented requirement for very large compressed installs. If disk spanning is enabled, output will be a setup exe plus `setup-*.bin` files that must be kept together.
+The build script automatically enables Inno Setup disk spanning only if the tar payload is larger than `4,200,000,000` bytes, matching Inno Setup's documented requirement for very large compressed installs. If disk spanning is enabled, output will be a setup exe plus `setup-*.bin` files that must be kept together.
 
 ## Python Fallback Build Option
 
@@ -140,5 +162,9 @@ For launcher releases that are built with GitHub Actions-injected values, such a
 
 - If Windows features are enabled during install, setup stops before payload extraction and asks the user to restart Windows before rerunning the installer.
 - The bootstrap skips WSL import if `DwemerAI4Skyrim3` is already registered.
-- Uninstall shows a warning, then runs `wsl --unregister DwemerAI4Skyrim3`. This deletes the WSL distro data.
+- Uninstall checks the current Windows user's registration and its exact storage path under this installation. A distro stored elsewhere is kept; ambiguous ownership, redirected paths, and local data without a matching registration stop removal.
+- WSL deletion happens only after Inno's confirmation and a separate data-deletion warning (default: No). Canceling either keeps the distro. Only the verified distro is terminated; other WSL sessions are not shut down.
+- Silent uninstall is allowed only when there is no owned distro to remove and ownership is unambiguous. For an owned distro, run an interactive uninstall or the guarded WSL-only removal first. This prevents silent removal from orphaning its data and cleanup tools.
+- WSL removes its registered disk. The helper deletes only empty storage directories, never unrecognized leftover files. Run it from the Windows account that installed the distro; elevation as a different account does not authorize deletion.
+- Ownership decisions are retained in `%LOCALAPPDATA%\DwemerDistro\uninstall.log`, outside the application folder.
 - If a standard user installed the distro via an elevated admin account mismatch, WSL may only see the distro from the original installing Windows account. The install log will note that case and show the manual command.

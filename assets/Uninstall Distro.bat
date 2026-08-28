@@ -1,13 +1,13 @@
 @echo off
-set /p userResponse=Are you sure you want to uninstall DwemerDistro [Y/N]?
-
-REM Check if the user's response is 'Y' or 'y' for "yes"
-if /i "%userResponse%"=="Y" (
-    echo Uninstalling DwemerDistro...
-    wsl --unregister DwemerAI4Skyrim3
-    echo Done, you can now delete files
-    @pause
-) else (
-    echo Canceled uninstallation.
-    @pause
+setlocal
+if not exist "%~dp0Uninstall.exe" (
+    echo The guarded uninstaller is missing. No distro was removed.
+    echo Restore Uninstall.exe from the installer before trying again.
+    pause
+    exit /b 1
 )
+start "" /wait "%~dp0Uninstall.exe" --remove-distro
+set "RESULT=%ERRORLEVEL%"
+if not "%RESULT%"=="0" echo Distro removal did not complete. Your remaining files were kept.
+pause
+exit /b %RESULT%
