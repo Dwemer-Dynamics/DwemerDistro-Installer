@@ -192,6 +192,20 @@ function Copy-Resources {
             Copy-Item -LiteralPath $source -Destination $resourceRoot -Recurse -Force
         }
     }
+
+    # External resource copies may still contain the old name-only removal tools.
+    $toolsRoot = Join-Path $resourceRoot "Tools"
+    New-Item -ItemType Directory -Path $toolsRoot -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $installerRoot "assets\Legacy Uninstall Distro.bat") `
+        -Destination (Join-Path $toolsRoot "Uninstall Distro.bat") -Force
+    Copy-Item -LiteralPath (Join-Path $installerRoot "assets\Compact Distro.bat") `
+        -Destination (Join-Path $toolsRoot "Compact Distro.bat") -Force
+    $unsafeTools = Get-ChildItem -LiteralPath $resourceRoot -Recurse -File |
+        Where-Object { $_.Extension -in @(".bat", ".cmd", ".ps1") } |
+        Select-String -Pattern '(?i)--unregister\b'
+    if ($unsafeTools) {
+        throw "Distro resources contain an unguarded unregister command: $($unsafeTools.Path -join ', ')"
+    }
 }
 
 function Copy-Launcher {

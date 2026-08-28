@@ -80,7 +80,7 @@ Name: "{commonprograms}\DwemerDistro\DwemerDistro"; Filename: "{app}\{#LauncherE
 Name: "{commonprograms}\DwemerDistro\Update Launcher"; Filename: "{app}\Update Launcher.bat"; WorkingDir: "{app}"; IconFilename: "{app}\{#LauncherExeName}"
 
 [Run]
-Filename: "{app}\Installer\DwemerDistroActions.bat"; Parameters: "install ""{app}"" ""DwemerAI4Skyrim3"" ""{code:GetInstallWslFlag}"" ""{code:GetCleanupDistroFlag}"""; StatusMsg: "Configuring DwemerDistro WSL image..."; Flags: waituntilterminated runasoriginaluser; Check: ShouldInstallWsl
+; The WSL install step runs from CurStepChanged(ssPostInstall) so its exit code is checked.
 Filename: "{app}\Installer\DwemerDistroActions.bat"; Parameters: "hide-inno ""{app}\Installer"""; Flags: waituntilterminated runhidden
 
 [UninstallDelete]
@@ -105,6 +105,9 @@ var
   CreateDesktopShortcutCheckBox: TNewCheckBox;
   WslLocationLabel: TNewStaticText;
   WslNotesLabel: TNewStaticText;
+  WslImportFailed: Boolean;
+  WslImportStartFailed: Boolean;
+  WslImportExitCode: Integer;
 
 procedure UpdateWslSetupControls();
 begin
@@ -194,6 +197,29 @@ begin
   UpdateWslSetupControls();
 end;
 
+function GetWslImportFailureDetails(): String;
+begin
+  if WslImportStartFailed then begin
+    Result := 'The WSL setup step could not be started (error code ' + IntToStr(WslImportExitCode) + ').';
+  end else begin
+    Result := 'The WSL setup step failed with exit code ' + IntToStr(WslImportExitCode) + '.';
+  end;
+  Result := Result + #13#10 + 'Log file: ' + ExpandConstant('{app}\Logs\install.log');
+end;
+
+{ A failed import must never be presented as a completed setup. }
+procedure ApplyWslImportFailureToFinishedPage();
+begin
+  WizardForm.FinishedHeadingLabel.Caption := 'Setup finished with errors';
+  WizardForm.FinishedLabel.Height :=
+    WizardForm.FinishedPage.ClientHeight - WizardForm.FinishedLabel.Top;
+  WizardForm.FinishedLabel.Caption :=
+    'The DwemerDistro launcher was installed, but WSL setup for DwemerAI4Skyrim3 did not finish.' + #13#10 + #13#10 +
+    GetWslImportFailureDetails() + #13#10 + #13#10 +
+    'The launcher files were kept. No Desktop shortcut was created.' + #13#10 +
+    'Check the log, then start the installed launcher to retry or run this installer again.';
+end;
+
 procedure CurPageChanged(CurPageID: Integer);
 begin
   if CurPageID = WslSetupPage.ID then begin
@@ -203,7 +229,11 @@ begin
   end;
 
   if CreateDesktopShortcutCheckBox <> nil then begin
-    CreateDesktopShortcutCheckBox.Visible := CurPageID = wpFinished;
+    CreateDesktopShortcutCheckBox.Visible := (CurPageID = wpFinished) and not WslImportFailed;
+  end;
+
+  if (CurPageID = wpFinished) and WslImportFailed then begin
+    ApplyWslImportFailureToFinishedPage();
   end;
 end;
 
@@ -245,6 +275,7 @@ begin
   end;
 
   if (CurPageID = wpFinished) and
+     not WslImportFailed and
      (CreateDesktopShortcutCheckBox <> nil) and
      CreateDesktopShortcutCheckBox.Checked then begin
     try
@@ -282,15 +313,6 @@ begin
   Result := False;
   if DeleteDistroFolderCheckBox <> nil then begin
     Result := DeleteDistroFolderCheckBox.Checked;
-  end;
-end;
-
-function GetInstallWslFlag(Param: String): String;
-begin
-  if ShouldInstallWsl() then begin
-    Result := '1';
-  end else begin
-    Result := '0';
   end;
 end;
 
@@ -363,6 +385,101 @@ begin
   Result :=
     'DwemerDistro could not prepare WSL automatically.' + #13#10 + #13#10 +
     'Check ' + ExpandConstant('{app}\Logs\install.log') + ' for details, then run this installer again.';
+end;
+
+function RunWslInstallActions(): Boolean;
+var
+  ActionsPath: String;
+  Params: String;
+  ShowCmd: Integer;
+  ResultCode: Integer;
+begin
+  ActionsPath := ExpandConstant('{app}\Installer\DwemerDistroActions.bat');
+  Params :=
+    'install "' + ExpandConstant('{app}') + '" "DwemerAI4Skyrim3" "1" "' +
+    GetCleanupDistroFlag('') + '"';
+
+  if WizardSilent then begin
+    ShowCmd := SW_HIDE;
+  end else begin
+    ShowCmd := SW_SHOWNORMAL;
+  end;
+
+  Log('Running WSL install actions: ' + ActionsPath + ' ' + Params);
+
+  { ExecAsOriginalUser keeps the imported distro registered to the original user. }
+  if not ExecAsOriginalUser(ActionsPath, Params, ExpandConstant('{app}'), ShowCmd,
+    ewWaitUntilTerminated, ResultCode) then begin
+    WslImportStartFailed := True;
+    WslImportExitCode := ResultCode;
+    Log('Failed to start WSL install actions. System error: ' + IntToStr(ResultCode));
+    Result := False;
+    exit;
+  end;
+
+  WslImportExitCode := ResultCode;
+  Log('WSL install actions exit code: ' + IntToStr(ResultCode));
+  Result := (ResultCode = 0);
+end;
+
+{ Runs after the files are installed, so the launcher stays in place for a retry. }
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ImportSucceeded: Boolean;
+begin
+  if CurStep <> ssPostInstall then begin
+    exit;
+  end;
+
+  if not ShouldInstallWsl() then begin
+    exit;
+  end;
+
+  WizardForm.StatusLabel.Caption := 'Configuring DwemerDistro WSL image...';
+  WizardForm.FilenameLabel.Caption := '';
+
+  try
+    ImportSucceeded := RunWslInstallActions();
+  except
+    ImportSucceeded := False;
+    WslImportStartFailed := True;
+    WslImportExitCode := -1;
+    Log('Unexpected error while running WSL install actions: ' + GetExceptionMessage);
+  end;
+
+  if ImportSucceeded then begin
+    exit;
+  end;
+
+  WslImportFailed := True;
+
+  if CreateDesktopShortcutCheckBox <> nil then begin
+    CreateDesktopShortcutCheckBox.Checked := False;
+    CreateDesktopShortcutCheckBox.Visible := False;
+  end;
+
+  ApplyWslImportFailureToFinishedPage();
+
+  if WizardSilent then begin
+    exit;
+  end;
+
+  MsgBox(
+    'DwemerDistro could not finish WSL setup for DwemerAI4Skyrim3.' + #13#10 + #13#10 +
+    GetWslImportFailureDetails() + #13#10 + #13#10 +
+    'The launcher files were kept. Check the log, then retry from the installed launcher or run setup again:' + #13#10 +
+    ExpandConstant('{app}\{#LauncherExeName}'),
+    mbError,
+    MB_OK
+  );
+end;
+
+function GetCustomSetupExitCode(): Integer;
+begin
+  Result := 0;
+  if WslImportFailed then begin
+    Result := 1;
+  end;
 end;
 
 { All entry points use the same helper; initialization must never delete WSL data. }

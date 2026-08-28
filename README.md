@@ -76,6 +76,8 @@ The install root also includes:
 
 `Uninstall Distro.bat` is the WSL-only removal entrypoint. It uses the same ownership guard as `Uninstall.exe`; a missing helper does not fall back to name-only deletion.
 
+The legacy `Distro\Tools\Uninstall Distro.bat` entrypoint is replaced at build time with a wrapper for the same guarded helper. The old `Compact Distro.bat` now directs users to **Settings > Reclaim Distro Disk Space** instead of unregistering and reimporting a distro. Installer builds reject any remaining direct unregister command in copied resource scripts.
+
 `Update Launcher.bat` is the recovery update entrypoint if a broken launcher release prevents the normal in-app **Update Launcher** button from opening. It downloads the latest `DwemerDistro-win-x64.zip` release, backs up the current launcher files under `C:\DwemerDistro\LauncherBackup`, and replaces `DwemerDistro.exe` and `DwemerDistroUpdater.exe`.
 
 If the user checks the delete option, `C:\DwemerDistro\Distro` is removed after a successful WSL import. That folder contains both the initial WSL tar and the old resources/tools content.
@@ -92,6 +94,8 @@ The installed runtime automation uses:
 - `C:\DwemerDistro\Installer\UpdateLauncher.ps1`
 
 The prerequisite helper handles WSL preparation and compatibility/restart reporting. The batch script handles WSL import, cleanup, desktop shortcut creation, hiding Inno internal uninstall files, and WSL unregister on uninstall. The launcher recovery script updates the launcher without starting the launcher UI.
+
+Registration detection uses the prerequisite helper's UTF-16-aware WSL reader, not batch text parsing. A failed registration check stops import and cleanup. Existing registrations are skipped before any update/import action, and a fresh import is checked again before reporting success. Failed import or cleanup leaves a clear incomplete-setup message and a nonzero silent-setup exit code; installed launcher files remain available for recovery.
 
 ## Build
 
