@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 internal static class UninstallLauncher
 {
@@ -30,9 +31,16 @@ internal static class UninstallLauncher
         try
         {
             string appRoot = ResolveAppRoot();
-            if (!UnregisterWslDistro(appRoot))
+            if (args.Length == 1 && args[0] == "--check-distro")
             {
-                return 1;
+                Ownership ownership = InspectOwnership(appRoot);
+                Log(appRoot, "Ownership check: " + ownership.State + ". " + ownership.Detail);
+                return ownership.State == OwnershipState.Owned ? 10 :
+                    ownership.State == OwnershipState.Unknown ? 20 : 0;
+            }
+            if (args.Length == 1 && args[0] == "--remove-distro")
+            {
+                return UnregisterWslDistro(appRoot, ConfirmDistroRemoval);
             }
 
             string uninstallerPath = FindInnoUninstaller();
@@ -55,6 +63,7 @@ internal static class UninstallLauncher
                 UseShellExecute = true
             };
 
+            // Inno owns confirmation and invokes this helper only after its final cancel point.
             Process.Start(startInfo);
             return 0;
         }
@@ -70,6 +79,10 @@ internal static class UninstallLauncher
                 appRoot = AppDomain.CurrentDomain.BaseDirectory;
             }
 
+            if (args.Length == 1 && args[0] == "--check-distro")
+            {
+                return 20;
+            }
             MessageBox.Show(
                 "DwemerDistro uninstall could not be started." + Environment.NewLine + Environment.NewLine +
                 ex.Message + Environment.NewLine + Environment.NewLine +
@@ -127,144 +140,197 @@ internal static class UninstallLauncher
         return FindNewestUninstaller(appRoot);
     }
 
-    private static bool UnregisterWslDistro(string appRoot)
+    private enum OwnershipState { Absent, Foreign, Owned, Unknown }
+
+    private sealed class Ownership
+    {
+        public OwnershipState State;
+        public string RegistrationId;
+        public string BasePath;
+        public string Detail;
+    }
+
+    // Names alone are not ownership: only this user's exact, non-redirected install path qualifies.
+    private static Ownership InspectOwnership(string appRoot)
     {
         try
         {
-            string distroPath = Path.Combine(appRoot, "WSL", DistroName);
-            bool distroPathExists = Directory.Exists(distroPath);
-            bool distroRegistered = IsDistroRegistered();
-
-            Log(appRoot, "Uninstall wrapper started.");
-            Log(appRoot, "Resolved app root: " + appRoot);
-            Log(appRoot, "WSL distro path exists: " + distroPathExists);
-            Log(appRoot, "WSL distro registered: " + distroRegistered);
-
-            if (!distroPathExists && !distroRegistered)
+            string expectedPath = CanonicalLocalPath(Path.Combine(appRoot, "WSL", DistroName));
+            RejectReparseAncestors(expectedPath);
+            Ownership found = null;
+            using (RegistryKey user = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64))
+            using (RegistryKey lxss = user.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Lxss"))
             {
-                Log(appRoot, "WSL distro path and registration are both absent. Continuing uninstall.");
-                return true;
+                if (lxss != null)
+                {
+                    foreach (string keyName in lxss.GetSubKeyNames())
+                    {
+                        using (RegistryKey key = lxss.OpenSubKey(keyName))
+                        {
+                            if (key == null) throw new IOException("A WSL registration changed during inspection.");
+                            if (!string.Equals(key.GetValue("DistributionName") as string, DistroName, StringComparison.OrdinalIgnoreCase))
+                                continue;
+                            Guid id;
+                            if (found != null || !Guid.TryParse(keyName, out id))
+                                throw new IOException("The WSL registration is ambiguous.");
+                            string basePath = CanonicalLocalPath(key.GetValue("BasePath") as string);
+                            RejectReparseAncestors(basePath);
+                            found = new Ownership {
+                                State = string.Equals(basePath, expectedPath, StringComparison.OrdinalIgnoreCase)
+                                    ? OwnershipState.Owned : OwnershipState.Foreign,
+                                RegistrationId = id.ToString(),
+                                BasePath = basePath,
+                                Detail = "Registered storage: " + basePath
+                            };
+                            if (found.State == OwnershipState.Owned)
+                            {
+                                string vhdName = key.GetValue("VhdFileName", "ext4.vhdx") as string;
+                                if (Convert.ToInt32(key.GetValue("Version", 0)) != 2 ||
+                                    string.IsNullOrWhiteSpace(vhdName) || vhdName != Path.GetFileName(vhdName) ||
+                                    vhdName == "." || vhdName == ".." || vhdName.IndexOf(':') >= 0)
+                                    throw new IOException("The registered WSL storage layout could not be verified.");
+                                string vhdPath = Path.Combine(basePath, vhdName);
+                                RejectReparseAncestors(vhdPath);
+                                if (!File.Exists(vhdPath))
+                                    throw new IOException("The registered WSL disk is missing or inaccessible.");
+                            }
+                        }
+                    }
+                }
             }
 
-            RunWsl(appRoot, "--shutdown", tolerateFailure: true);
-            RunWsl(appRoot, "--terminate \"" + DistroName + "\"", tolerateFailure: true);
-
-            WslCommandResult unregisterResult = ExecuteWsl(appRoot, "--unregister \"" + DistroName + "\"");
-            if (unregisterResult.ExitCode != 0 && !ContainsDistroNotFound(unregisterResult))
+            WslCommandResult list = ExecuteWsl("-l -q");
+            if (list.ExitCode != 0) throw new IOException("WSL registration lookup failed.");
+            bool listed = list.StandardOutput.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                .Any(line => string.Equals(line.Trim(), DistroName, StringComparison.OrdinalIgnoreCase));
+            if (listed != (found != null))
+                throw new IOException("WSL and the current user's registry disagree.");
+            if (found != null)
             {
-                MessageBox.Show(
-                    "The WSL distro \"" + DistroName + "\" could not be unregistered automatically." + Environment.NewLine + Environment.NewLine +
-                    "Close any DwemerDistro windows and run the uninstaller again." + Environment.NewLine + Environment.NewLine +
-                    BuildBatchFallbackMessage(appRoot),
-                    WindowTitle,
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Error);
-                return false;
+                if (found.State == OwnershipState.Foreign && Directory.Exists(expectedPath) &&
+                    Directory.EnumerateFileSystemEntries(expectedPath).Any())
+                    throw new IOException("Local WSL files exist, but this Windows user's registration points elsewhere.");
+                return found;
             }
-
-            if (IsDistroRegistered())
-            {
-                Log(appRoot, "WSL distro is still registered after unregister returned success.");
-                MessageBox.Show(
-                    "The WSL distro \"" + DistroName + "\" is still registered after the uninstall attempt." + Environment.NewLine + Environment.NewLine +
-                    "The uninstall has been stopped so the distro is not left behind." + Environment.NewLine + Environment.NewLine +
-                    BuildBatchFallbackMessage(appRoot),
-                    WindowTitle,
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Error);
-                return false;
-            }
-
-            Log(appRoot, "WSL distro unregistered successfully.");
-            DeleteWslFolder(appRoot);
-            return true;
+            if (Directory.Exists(expectedPath) && Directory.EnumerateFileSystemEntries(expectedPath).Any())
+                throw new IOException("Local WSL files exist without a matching registration for this Windows user.");
+            return new Ownership { State = OwnershipState.Absent, Detail = "No matching distro or local distro data." };
         }
         catch (Exception ex)
         {
+            return new Ownership { State = OwnershipState.Unknown, Detail = ex.Message };
+        }
+    }
+
+    private static string CanonicalLocalPath(string path)
+    {
+        if (path != null && path.StartsWith(@"\\?\", StringComparison.Ordinal)) path = path.Substring(4);
+        if (string.IsNullOrWhiteSpace(path) || !Regex.IsMatch(path, @"^[A-Za-z]:\\") ||
+            path.Substring(2).IndexOf(':') >= 0)
+            throw new IOException("WSL storage must use an absolute local drive path.");
+        string full = Path.GetFullPath(path).TrimEnd('\\');
+        if (full.Length <= 3) throw new IOException("A drive root cannot be a distro storage folder.");
+        return full;
+    }
+
+    private static void RejectReparseAncestors(string path)
+    {
+        for (string current = path; !string.IsNullOrEmpty(current); current = Path.GetDirectoryName(current))
+        {
             try
             {
-                Log(appRoot, "Unexpected uninstall wrapper failure: " + ex);
+                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException("A redirected or linked storage path cannot be removed automatically.");
             }
-            catch
-            {
-            }
-
-            MessageBox.Show(
-                "The WSL distro cleanup step failed before the main uninstall started." + Environment.NewLine + Environment.NewLine +
-                ex.Message + Environment.NewLine + Environment.NewLine +
-                BuildBatchFallbackMessage(appRoot),
-                WindowTitle,
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Error);
-            return false;
+            catch (FileNotFoundException) { }
+            catch (DirectoryNotFoundException) { }
         }
+    }
+
+    private static bool SameOwnedRegistration(Ownership before, Ownership after)
+    {
+        return before.State == OwnershipState.Owned && after.State == OwnershipState.Owned &&
+            before.RegistrationId == after.RegistrationId &&
+            string.Equals(before.BasePath, after.BasePath, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool ConfirmDistroRemoval(string path)
+    {
+        return MessageBox.Show("Delete this DwemerDistro and all its data?" +
+            Environment.NewLine + Environment.NewLine + path +
+            Environment.NewLine + Environment.NewLine +
+            "This permanently deletes all installed mods, settings, databases, and files inside this distro.",
+            WindowTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+            MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+    }
+
+    // Keep the decision callback separate so cancellation and revalidation can be regression-tested.
+    private static int UnregisterWslDistro(string appRoot, Func<string, bool> confirmRemoval)
+    {
+        Ownership ownership = InspectOwnership(appRoot);
+        Log(appRoot, "Uninstall ownership: " + ownership.State + ". " + ownership.Detail);
+        if (ownership.State == OwnershipState.Unknown)
+        {
+            MessageBox.Show("Uninstall stopped because this copy's WSL ownership could not be verified." +
+                Environment.NewLine + Environment.NewLine + ownership.Detail +
+                Environment.NewLine + Environment.NewLine +
+                "No distro was removed. Run the uninstaller from the Windows account that installed it.",
+                WindowTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return 1;
+        }
+        if (ownership.State == OwnershipState.Foreign)
+        {
+            MessageBox.Show("Your existing DwemerDistro is stored outside this installation and will be kept." +
+                Environment.NewLine + Environment.NewLine + ownership.BasePath,
+                WindowTitle, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return 0;
+        }
+        if (ownership.State == OwnershipState.Absent) return 0;
+
+        if (!confirmRemoval(ownership.BasePath))
+        {
+            Log(appRoot, "Distro removal canceled. Nothing was removed.");
+            return 2;
+        }
+
+        if (!SameOwnedRegistration(ownership, InspectOwnership(appRoot)))
+            throw new IOException("WSL ownership changed after confirmation. Nothing was removed.");
+
+        // Never shut down other distributions. Recheck again after stopping only our verified distro.
+        WslCommandResult terminate = ExecuteWsl("--terminate " + QuoteArgument(DistroName));
+        Log(appRoot, "Owned distro terminate exit code: " + terminate.ExitCode);
+        if (!SameOwnedRegistration(ownership, InspectOwnership(appRoot)))
+            throw new IOException("WSL ownership changed before removal. Unregister was not run.");
+
+        WslCommandResult unregister = ExecuteWsl("--unregister " + QuoteArgument(DistroName));
+        Log(appRoot, "Owned distro unregister exit code: " + unregister.ExitCode);
+        Ownership remaining = InspectOwnership(appRoot);
+        if (unregister.ExitCode != 0 || remaining.State != OwnershipState.Absent)
+            throw new IOException("WSL removal could not be confirmed. Remaining files were kept; inspect %LOCALAPPDATA%\\DwemerDistro\\uninstall.log.");
+
+        // WSL removes its own disk. Do not recursively delete leftover or unrecognized user files.
+        foreach (string directory in new[] { ownership.BasePath, Path.GetDirectoryName(ownership.BasePath) })
+        {
+            RejectReparseAncestors(directory);
+            if (Directory.Exists(directory) && !Directory.EnumerateFileSystemEntries(directory).Any())
+                Directory.Delete(directory, false);
+        }
+        Log(appRoot, "Verified owned distro removed. No other WSL distro was stopped or removed.");
+        return 0;
     }
 
     private static string BuildBatchFallbackMessage(string appRoot)
     {
-        string batchPath = Path.Combine(appRoot, "Uninstall Distro.bat");
-        return "If the automatic uninstall fails, run:" + Environment.NewLine + batchPath;
+        return "For guarded WSL-only removal, run:" + Environment.NewLine +
+            Path.Combine(appRoot, "Uninstall Distro.bat");
     }
 
-    private static void DeleteWslFolder(string appRoot)
+    private static WslCommandResult ExecuteWsl(string arguments)
     {
-        string wslRoot = Path.Combine(appRoot, "WSL");
-        string distroRoot = Path.Combine(wslRoot, DistroName);
-
-        if (Directory.Exists(distroRoot))
-        {
-            try
-            {
-                Directory.Delete(distroRoot, recursive: true);
-                Log(appRoot, "Deleted WSL distro folder: " + distroRoot);
-            }
-            catch (Exception ex)
-            {
-                Log(appRoot, "Could not delete WSL distro folder: " + ex.Message);
-            }
-        }
-
-        if (Directory.Exists(wslRoot))
-        {
-            try
-            {
-                if (!Directory.EnumerateFileSystemEntries(wslRoot).Any())
-                {
-                    Directory.Delete(wslRoot, recursive: false);
-                    Log(appRoot, "Deleted empty WSL root folder: " + wslRoot);
-                }
-            }
-            catch (Exception ex)
-            {
-                Log(appRoot, "Could not delete empty WSL root folder: " + ex.Message);
-            }
-        }
-    }
-
-    private static bool IsDistroRegistered()
-    {
-        WslCommandResult result = ExecuteWsl(null, "-l -q");
-        if (result.ExitCode != 0)
-        {
-            return false;
-        }
-
-        return result.StandardOutput
-            .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
-            .Any(line => string.Equals(line.Trim(), DistroName, StringComparison.OrdinalIgnoreCase));
-    }
-
-    private static bool RunWsl(string appRoot, string arguments, bool tolerateFailure)
-    {
-        WslCommandResult result = ExecuteWsl(appRoot, arguments);
-        return tolerateFailure || result.ExitCode == 0;
-    }
-
-    private static WslCommandResult ExecuteWsl(string appRoot, string arguments)
-    {
-        ProcessStartInfo startInfo = new ProcessStartInfo
-        {
-            FileName = "wsl.exe",
+        string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        string system = Environment.Is64BitOperatingSystem && !Environment.Is64BitProcess ? "Sysnative" : "System32";
+        ProcessStartInfo startInfo = new ProcessStartInfo {
+            FileName = Path.Combine(windows, system, "wsl.exe"),
             Arguments = arguments,
             CreateNoWindow = true,
             UseShellExecute = false,
@@ -273,60 +339,28 @@ internal static class UninstallLauncher
             StandardOutputEncoding = Encoding.Unicode,
             StandardErrorEncoding = Encoding.Unicode
         };
-
         using (Process process = Process.Start(startInfo))
         {
-            if (process == null)
-            {
-                if (!string.IsNullOrWhiteSpace(appRoot))
-                {
-                    Log(appRoot, "Failed to start wsl.exe " + arguments);
-                }
-
-                return new WslCommandResult { ExitCode = -1 };
-            }
-
-            string stdout = process.StandardOutput.ReadToEnd();
-            string stderr = process.StandardError.ReadToEnd();
+            if (process == null) throw new IOException("Could not start WSL.");
+            // Drain both pipes concurrently so an error stream cannot block the safety check.
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            var stderr = process.StandardError.ReadToEndAsync();
             process.WaitForExit();
-
-            if (!string.IsNullOrWhiteSpace(appRoot))
-            {
-                Log(appRoot, "wsl.exe " + arguments + " exit code: " + process.ExitCode);
-                if (!string.IsNullOrWhiteSpace(stdout))
-                {
-                    Log(appRoot, stdout.Trim());
-                }
-
-                if (!string.IsNullOrWhiteSpace(stderr))
-                {
-                    Log(appRoot, stderr.Trim());
-                }
-            }
-
-            return new WslCommandResult
-            {
+            return new WslCommandResult {
                 ExitCode = process.ExitCode,
-                StandardOutput = stdout ?? string.Empty,
-                StandardError = stderr ?? string.Empty
+                StandardOutput = stdout.Result,
+                StandardError = stderr.Result
             };
         }
     }
 
-    private static bool ContainsDistroNotFound(WslCommandResult result)
-    {
-        string combined = (result.StandardOutput + Environment.NewLine + result.StandardError)
-            .ToUpperInvariant();
-        return combined.Contains("WSL_E_DISTRO_NOT_FOUND") ||
-               combined.Contains("THERE IS NO DISTRIBUTION WITH THE SUPPLIED NAME");
-    }
-
     private static void Log(string appRoot, string message)
     {
-        string logDirectory = Path.Combine(appRoot, "Logs");
+        // Keep ownership decisions after Inno removes the application folder and its install log.
+        string logDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DwemerDistro");
         Directory.CreateDirectory(logDirectory);
-        string logPath = Path.Combine(logDirectory, "install.log");
-        string line = "[" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "] " + message + Environment.NewLine;
+        string logPath = Path.Combine(logDirectory, "uninstall.log");
+        string line = "[" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "] [" + appRoot + "] " + message + Environment.NewLine;
         File.AppendAllText(logPath, line);
     }
 

@@ -365,119 +365,57 @@ begin
     'Check ' + ExpandConstant('{app}\Logs\install.log') + ' for details, then run this installer again.';
 end;
 
-function IsWslDistroRegistered(const DistroName: String): Boolean;
+{ All entry points use the same helper; initialization must never delete WSL data. }
+function CheckUninstallOwnership(): Integer;
 var
-  ResultCode: Integer;
-  FindParams: String;
-begin
-  FindParams :=
-    '/C "wsl.exe -l -q | findstr /I /X /C:"""' + DistroName + '""" >nul"';
-  if not Exec(ExpandConstant('{sys}\cmd.exe'), FindParams, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then begin
-    Log('Failed to query registered WSL distros. System error: ' + IntToStr(ResultCode));
-    Result := False;
-    exit;
-  end;
-
-  Result := ResultCode = 0;
-end;
-
-function RunWslCommand(const Params: String; const AcceptExitCode: Integer): Boolean;
-var
+  HelperPath: String;
   ResultCode: Integer;
 begin
-  Log('Running wsl.exe ' + Params);
-  if not Exec(ExpandConstant('{sys}\wsl.exe'), Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then begin
-    Log('Failed to start wsl.exe. System error: ' + IntToStr(ResultCode));
-    Result := False;
+  HelperPath := ExpandConstant('{app}\Uninstall.exe');
+  if not Exec(HelperPath, '--check-distro', ExpandConstant('{app}'),
+    SW_HIDE, ewWaitUntilTerminated, ResultCode) then begin
+    Log('Could not run the WSL ownership guard. Uninstall stopped.');
+    Result := 20;
     exit;
   end;
-
-  Log('wsl.exe exit code: ' + IntToStr(ResultCode));
-  Result := ResultCode = AcceptExitCode;
-end;
-
-function UnregisterInstalledWslDistro(): Boolean;
-var
-  DistroName: String;
-  DistroPath: String;
-  WslRoot: String;
-begin
-  DistroName := 'DwemerAI4Skyrim3';
-  DistroPath := ExpandConstant('{app}\WSL\' + DistroName);
-  WslRoot := ExpandConstant('{app}\WSL');
-
-  if not DirExists(DistroPath) then begin
-    Log('WSL distro path not found under install root. Skipping unregister.');
-    Result := True;
-    exit;
-  end;
-
-  Log('Running wsl --shutdown before unregister.');
-  RunWslCommand('--shutdown', 0);
-
-  Log('Terminating ' + DistroName + ' before unregister.');
-  RunWslCommand('--terminate "' + DistroName + '"', 0);
-
-  Log('Unregistering ' + DistroName + '.');
-  if not RunWslCommand('--unregister "' + DistroName + '"', 0) then begin
-    MsgBox(
-      'The WSL distro "' + DistroName + '" could not be unregistered automatically.' + #13#10 + #13#10 +
-      'The uninstall has been canceled so the distro is not left behind.' + #13#10 + #13#10 +
-      'Try closing any running DwemerDistro sessions and run the uninstaller again.',
-      mbCriticalError,
-      MB_OK
-    );
-    Result := False;
-    exit;
-  end;
-
-  if IsWslDistroRegistered(DistroName) then begin
-    MsgBox(
-      'The WSL distro "' + DistroName + '" is still registered after the uninstall attempt.' + #13#10 + #13#10 +
-      'The uninstall has been canceled so the distro is not left behind.',
-      mbCriticalError,
-      MB_OK
-    );
-    Result := False;
-    exit;
-  end;
-
-  Log(DistroName + ' was unregistered successfully.');
-
-  if DirExists(DistroPath) then begin
-    if DelTree(DistroPath, True, True, True) then begin
-      Log('Deleted WSL distro folder: ' + DistroPath);
-    end else begin
-      Log('WARNING: Could not delete WSL distro folder: ' + DistroPath);
-    end;
-  end;
-
-  if DirExists(WslRoot) then begin
-    if RemoveDir(WslRoot) then begin
-      Log('Deleted empty WSL root folder: ' + WslRoot);
-    end;
-  end;
-
-  Result := True;
+  Result := ResultCode;
 end;
 
 function InitializeUninstall(): Boolean;
+var
+  OwnershipCode: Integer;
 begin
+  OwnershipCode := CheckUninstallOwnership();
+  Result := (OwnershipCode = 0) or ((OwnershipCode = 10) and not UninstallSilent);
+  if not Result then begin
+    Log('Uninstall stopped: ownership is unknown, or silent removal would leave owned distro data.');
+    if not UninstallSilent then
+      MsgBox('Uninstall stopped because WSL ownership could not be verified.' + #13#10 + #13#10 +
+        'No distro was removed. Run Uninstall Distro.bat from the Windows account that installed it, then try again.',
+        mbError, MB_OK);
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  ResultCode: Integer;
+begin
+  if CurUninstallStep <> usUninstall then
+    exit;
+
+  { This event runs after Inno's confirmation and app-close cancel points, before file removal. }
   if UninstallSilent then begin
-    Result := True;
+    if CheckUninstallOwnership() <> 0 then
+      RaiseException('WSL ownership changed. Uninstall stopped without removing distro data.');
     exit;
   end;
 
-  Result :=
-    MsgBox(
-      'Uninstalling DwemerDistro will unregister the WSL distro "DwemerAI4Skyrim3".' + #13#10 + #13#10 +
-      'This permanently deletes the Linux distro data under the DwemerDistro WSL install folder, including installed components and local server changes stored inside that distro.' + #13#10 + #13#10 +
-      'Continue uninstall?',
-      mbConfirmation,
-      MB_YESNO
-    ) = IDYES;
+  if not Exec(ExpandConstant('{app}\Uninstall.exe'), '--remove-distro',
+    ExpandConstant('{app}'), SW_SHOWNORMAL, ewWaitUntilTerminated, ResultCode) then
+    RaiseException('The WSL ownership guard could not start. Uninstall stopped.');
 
-  if Result then begin
-    Result := UnregisterInstalledWslDistro();
-  end;
+  if ResultCode = 2 then
+    Abort;
+  if ResultCode <> 0 then
+    RaiseException('WSL cleanup was not completed safely. Uninstall stopped; remaining files were kept.');
 end;

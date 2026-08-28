@@ -70,37 +70,13 @@ exit /b 0
 
 :uninstall
 set "INSTALL_ROOT=%~f2"
-set "DISTRO_NAME=%~3"
-call :init_log "%INSTALL_ROOT%"
-call :log "Starting DwemerDistro uninstall cleanup."
-call :log "Install root: %INSTALL_ROOT%"
-call :log "Target WSL distro: %DISTRO_NAME%"
-
-where wsl.exe >nul 2>&1
-if errorlevel 1 (
-    call :log "wsl.exe was not found. Skipping WSL unregister."
-    exit /b 0
+if /I not "%~3"=="DwemerAI4Skyrim3" exit /b 1
+if not exist "%INSTALL_ROOT%\Uninstall.exe" (
+    echo The guarded uninstaller is missing. No distro was removed.
+    exit /b 1
 )
-
-call :test_distro_exists "%DISTRO_NAME%"
-if not "!DISTRO_EXISTS!"=="1" (
-    call :log "%DISTRO_NAME% is not registered for this Windows user/context. Nothing to unregister."
-    call :log "If the distro was installed under a different Windows account, unregister it from that account with: wsl --unregister %DISTRO_NAME%"
-    exit /b 0
-)
-
-call :log "Terminating %DISTRO_NAME% before unregister."
-call :run_and_log wsl.exe --terminate "%DISTRO_NAME%"
-
-call :log "Unregistering %DISTRO_NAME%. This deletes the distro data."
-call :run_and_log wsl.exe --unregister "%DISTRO_NAME%"
-if errorlevel 1 (
-    call :log "ERROR: wsl --unregister failed with exit code %ERRORLEVEL%."
-    exit /b %ERRORLEVEL%
-)
-
-call :log "%DISTRO_NAME% unregistered successfully."
-exit /b 0
+start "" /wait "%INSTALL_ROOT%\Uninstall.exe" --remove-distro
+exit /b %ERRORLEVEL%
 
 :import_distro
 set "DISTRO_DIR=%INSTALL_ROOT%\Distro"

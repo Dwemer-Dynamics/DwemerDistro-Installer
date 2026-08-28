@@ -74,7 +74,7 @@ The install root also includes:
 - `C:\DwemerDistro\Uninstall Distro.bat`
 - `C:\DwemerDistro\Update Launcher.bat`
 
-`Uninstall Distro.bat` is the fallback manual WSL removal entrypoint if `Uninstall.exe` cannot unregister `DwemerAI4Skyrim3` automatically.
+`Uninstall Distro.bat` is the WSL-only removal entrypoint. It uses the same ownership guard as `Uninstall.exe`; a missing helper does not fall back to name-only deletion.
 
 `Update Launcher.bat` is the recovery update entrypoint if a broken launcher release prevents the normal in-app **Update Launcher** button from opening. It downloads the latest `DwemerDistro-win-x64.zip` release, backs up the current launcher files under `C:\DwemerDistro\LauncherBackup`, and replaces `DwemerDistro.exe` and `DwemerDistroUpdater.exe`.
 
@@ -156,5 +156,9 @@ For launcher releases that are built with GitHub Actions-injected values, such a
 
 - If Windows features are enabled during install, setup stops before payload extraction and asks the user to restart Windows before rerunning the installer.
 - The bootstrap skips WSL import if `DwemerAI4Skyrim3` is already registered.
-- Uninstall shows a warning, then runs `wsl --unregister DwemerAI4Skyrim3`. This deletes the WSL distro data.
+- Uninstall checks the current Windows user's registration and its exact storage path under this installation. A distro stored elsewhere is kept; ambiguous ownership, redirected paths, and local data without a matching registration stop removal.
+- WSL deletion happens only after Inno's confirmation and a separate data-deletion warning (default: No). Canceling either keeps the distro. Only the verified distro is terminated; other WSL sessions are not shut down.
+- Silent uninstall is allowed only when there is no owned distro to remove and ownership is unambiguous. For an owned distro, run an interactive uninstall or the guarded WSL-only removal first. This prevents silent removal from orphaning its data and cleanup tools.
+- WSL removes its registered disk. The helper deletes only empty storage directories, never unrecognized leftover files. Run it from the Windows account that installed the distro; elevation as a different account does not authorize deletion.
+- Ownership decisions are retained in `%LOCALAPPDATA%\DwemerDistro\uninstall.log`, outside the application folder.
 - If a standard user installed the distro via an elevated admin account mismatch, WSL may only see the distro from the original installing Windows account. The install log will note that case and show the manual command.
