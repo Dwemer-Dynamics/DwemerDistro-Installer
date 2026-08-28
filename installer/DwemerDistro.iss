@@ -25,6 +25,9 @@ AppSupportURL={#AppUrl}
 AppUpdatesURL={#AppUrl}
 DefaultDirName=C:\DwemerDistro
 DefaultGroupName=DwemerDistro
+; The WSL ownership guard supports only local, absolute, non-redirected paths.
+AllowUNCPath=no
+AllowNetworkDrive=no
 DisableProgramGroupPage=yes
 OutputDir=..\dist
 OutputBaseFilename=DwemerDistroInstaller
@@ -190,7 +193,7 @@ begin
   CreateDesktopShortcutCheckBox.Top := WizardForm.FinishedLabel.Top + WizardForm.FinishedLabel.Height + ScaleY(16);
   CreateDesktopShortcutCheckBox.Width := WizardForm.FinishedPage.ClientWidth - CreateDesktopShortcutCheckBox.Left;
   CreateDesktopShortcutCheckBox.Height := ScaleY(24);
-  CreateDesktopShortcutCheckBox.Caption := 'Create a Desktop shortcut for DwemerDistro';
+  CreateDesktopShortcutCheckBox.Caption := 'Create a Desktop shortcut for all users';
   CreateDesktopShortcutCheckBox.Checked := True;
   CreateDesktopShortcutCheckBox.Visible := False;
 
@@ -240,7 +243,7 @@ end;
 procedure CreateDesktopShortcut();
 begin
   CreateShellLink(
-    ExpandConstant('{userdesktop}\DwemerDistro.lnk'),
+    ExpandConstant('{commondesktop}\DwemerDistro.lnk'),
     'Launch DwemerDistro',
     ExpandConstant('{app}\{#LauncherExeName}'),
     '',

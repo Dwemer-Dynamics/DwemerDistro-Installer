@@ -84,14 +84,42 @@ internal static class UninstallLauncher
                 return 20;
             }
             MessageBox.Show(
-                "DwemerDistro uninstall could not be started." + Environment.NewLine + Environment.NewLine +
-                ex.Message + Environment.NewLine + Environment.NewLine +
-                BuildBatchFallbackMessage(appRoot),
+                BuildFailureMessage(appRoot, ex, args.Length == 1 && args[0] == "--remove-distro"),
                 WindowTitle,
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error);
             return 1;
         }
+    }
+
+    // Persist the actual failure before displaying it; a failed removal may already have changed WSL.
+    private static string BuildFailureMessage(string appRoot, Exception exception, bool removingDistro)
+    {
+        string heading = removingDistro ? "Distro removal did not finish." :
+            "DwemerDistro uninstall could not be started.";
+        string message = heading + Environment.NewLine + Environment.NewLine + exception.Message;
+        if (removingDistro)
+        {
+            message += Environment.NewLine + Environment.NewLine + "Some parts may already have been removed.";
+        }
+        try
+        {
+            Log(appRoot, heading + " " + exception.Message);
+            string logPath = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "DwemerDistro", "uninstall.log");
+            message += Environment.NewLine + Environment.NewLine +
+                "Check the uninstall log before trying again:" + Environment.NewLine + logPath;
+        }
+        catch
+        {
+            message += Environment.NewLine + Environment.NewLine + "The uninstall log could not be written.";
+        }
+        if (!removingDistro)
+        {
+            message += Environment.NewLine + Environment.NewLine + BuildBatchFallbackMessage(appRoot);
+        }
+        return message;
     }
 
     private static string ResolveAppRoot()
@@ -306,7 +334,7 @@ internal static class UninstallLauncher
         Log(appRoot, "Owned distro unregister exit code: " + unregister.ExitCode);
         Ownership remaining = InspectOwnership(appRoot);
         if (unregister.ExitCode != 0 || remaining.State != OwnershipState.Absent)
-            throw new IOException("WSL removal could not be confirmed. Remaining files were kept; inspect %LOCALAPPDATA%\\DwemerDistro\\uninstall.log.");
+            throw new IOException("WSL removal could not be confirmed. Remaining files were kept.");
 
         // WSL removes its own disk. Do not recursively delete leftover or unrecognized user files.
         foreach (string directory in new[] { ownership.BasePath, Path.GetDirectoryName(ownership.BasePath) })

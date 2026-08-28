@@ -8,7 +8,7 @@ The installer is for the initial install path:
 - optionally installs the combined `Distro` folder with the WSL tar and distro tools/resources
 - prepares WSL automatically with an elevated helper using `wsl --install --no-distribution`
 - imports the WSL distro as the original Windows user
-- offers a final installer checkbox to create a desktop shortcut to the launcher
+- offers a final installer checkbox to create an all-users desktop shortcut to the launcher
 
 Launcher-only auto-updates should be handled by the launcher/updater system later, not by re-shipping the WSL tar.
 
@@ -41,6 +41,8 @@ C:\DwemerDistro\WSL\DwemerAI4Skyrim3
 ```
 
 That avoids AppData and avoids putting the mutable WSL VHDX under `Program Files`.
+
+The install folder must be on a local drive. UNC paths and mapped network drives are rejected on the folder page, because the WSL ownership guard only recognizes local, absolute, non-redirected paths.
 
 ## Installer Wizard
 
@@ -85,7 +87,7 @@ If the user checks the delete option, `C:\DwemerDistro\Distro` is removed after 
 Installer and uninstall steps write to `C:\DwemerDistro\Logs\install.log`.
 
 The final installer page includes a checked-by-default option to create a desktop shortcut for `DwemerDistro.exe`.
-That shortcut is created on the installing user's desktop.
+That shortcut is created on the all-users (common) desktop, so it is visible to every Windows account on the PC and not only to the administrator who ran setup. Uninstall removes the all-users shortcut. Per-user shortcuts left by older installs may need to be removed by the account that created them.
 
 The installed runtime automation uses:
 
