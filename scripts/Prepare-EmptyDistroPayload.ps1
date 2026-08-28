@@ -102,10 +102,17 @@ function Assert-TarLayout {
     )
 
     $dashboardFound = $false
+    $identityInitializerFound = $false
+    $freshImageMarkerFound = $false
     & tar.exe -tf $TarPath | ForEach-Object {
         $entry = ($_ -replace "^\./", "").TrimEnd("/")
         if ($entry -eq "var/www/html/Dwemer-Dashboard/index.php") {
             $dashboardFound = $true
+        }
+        if ($entry -eq "usr/local/bin/initialize_fresh_distro") { $identityInitializerFound = $true }
+        if ($entry -eq "var/lib/dwemerdistro/fresh-image") { $freshImageMarkerFound = $true }
+        if ($entry -match '^etc/ssh/ssh_host_.*_key(\.pub)?$') {
+            throw "Exported payload contains an inherited SSH host key: $entry"
         }
         foreach ($prefix in $forbiddenPrefixes) {
             if ($entry -eq $prefix -or $entry.StartsWith("$prefix/", [StringComparison]::Ordinal)) {
@@ -118,6 +125,13 @@ function Assert-TarLayout {
     }
     if (-not $dashboardFound) {
         throw "Exported payload is missing Dwemer-Dashboard/index.php."
+    }
+    if (-not $identityInitializerFound -or -not $freshImageMarkerFound) {
+        throw "Exported payload is missing fresh-install identity initialization."
+    }
+    $machineId = & tar.exe -xOf $TarPath ./etc/machine-id
+    if ($LASTEXITCODE -ne 0 -or -not [string]::IsNullOrWhiteSpace(($machineId -join ""))) {
+        throw "Exported payload must contain an empty machine-id."
     }
 }
 
@@ -279,6 +293,29 @@ sed -ri 's/^[#[:space:]]*port[[:space:]]*=.*/port = 5432/' /etc/postgresql/*/mai
 rm -rf -- /tmp/* /var/tmp/*
 "@
 
+    # Sanitize only this disposable build distro, immediately before its final export.
+    Invoke-StagingBash -Command @'
+set -euo pipefail
+test -x /usr/local/bin/initialize_fresh_distro
+command -v dbus-uuidgen >/dev/null
+command -v ssh-keygen >/dev/null
+command -v flock >/dev/null
+if [ -e /etc/wsl.conf ]; then
+    echo 'Review existing wsl.conf before adding the fresh-image boot command.' >&2
+    exit 1
+fi
+printf '[boot]\ncommand=/usr/local/bin/initialize_fresh_distro\n' > /etc/wsl.conf
+service ssh stop >/dev/null 2>&1 || true
+rm -f -- /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub
+rm -f -- /var/lib/dbus/machine-id /etc/machine-id
+install -m 444 /dev/null /etc/machine-id
+ln -s /etc/machine-id /var/lib/dbus/machine-id
+install -d -m 755 /var/lib/dwemerdistro
+touch /var/lib/dwemerdistro/fresh-image
+chmod 600 /var/lib/dwemerdistro/fresh-image
+sync
+'@
+
     Invoke-NativeChecked -FilePath "wsl.exe" -ArgumentList @("--terminate", $DistributionName) `
         -FailureMessage "Could not stop the staging distro before export"
     Invoke-NativeChecked -FilePath "wsl.exe" -ArgumentList @("--export", $DistributionName, $outputTar) `
@@ -319,6 +356,9 @@ rm -rf -- /tmp/* /var/tmp/*
             dashboard_installed = $true
             portable_pgvector = $true
             pgvector_load_test_passed = $true
+            inherited_host_keys_absent = $true
+            machine_id_empty = $true
+            fresh_identity_initializer_installed = $true
         }
     }
     $manifest | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $outputManifest -Encoding utf8

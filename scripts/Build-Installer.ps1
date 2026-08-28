@@ -94,6 +94,11 @@ function Assert-EmptyDistroPayload {
     if ($manifest.validation.netcat_available -ne $true) {
         throw "Release installers require a payload that verifies the netcat runtime dependency."
     }
+    if ($manifest.validation.inherited_host_keys_absent -ne $true -or
+        $manifest.validation.machine_id_empty -ne $true -or
+        $manifest.validation.fresh_identity_initializer_installed -ne $true) {
+        throw "Release installers require a payload prepared with fresh-install identities."
+    }
     if ($manifest.validation.dashboard_installed -ne $true -or
         $manifest.dashboard.commit -notmatch '^[0-9a-f]{40}$') {
         throw "Release installers require a payload with a verified Dwemer-Dashboard checkout."
@@ -130,6 +135,8 @@ function Assert-EmptyDistroPayload {
     )
     $dashboardFound = $false
     $pgvectorFound = $false
+    $identityInitializerFound = $false
+    $freshImageMarkerFound = $false
     & tar.exe -tf $TarPath | ForEach-Object {
         $entry = ($_ -replace "^\./", "").TrimEnd("/")
         if ($entry -eq "var/www/html/Dwemer-Dashboard/index.php") {
@@ -137,6 +144,11 @@ function Assert-EmptyDistroPayload {
         }
         if ($entry -eq $manifest.pgvector.library.TrimStart('/')) {
             $pgvectorFound = $true
+        }
+        if ($entry -eq "usr/local/bin/initialize_fresh_distro") { $identityInitializerFound = $true }
+        if ($entry -eq "var/lib/dwemerdistro/fresh-image") { $freshImageMarkerFound = $true }
+        if ($entry -match '^etc/ssh/ssh_host_.*_key(\.pub)?$') {
+            throw "Distro payload contains an inherited SSH host key: $entry"
         }
         foreach ($prefix in $forbiddenPrefixes) {
             if ($entry -eq $prefix -or $entry.StartsWith("$prefix/", [StringComparison]::Ordinal)) {
@@ -152,6 +164,13 @@ function Assert-EmptyDistroPayload {
     }
     if (-not $pgvectorFound) {
         throw "Distro payload is missing its validated pgvector library."
+    }
+    if (-not $identityInitializerFound -or -not $freshImageMarkerFound) {
+        throw "Distro payload is missing fresh-install identity initialization."
+    }
+    $machineId = & tar.exe -xOf $TarPath ./etc/machine-id
+    if ($LASTEXITCODE -ne 0 -or -not [string]::IsNullOrWhiteSpace(($machineId -join ""))) {
+        throw "Distro payload must contain an empty machine-id."
     }
 
     Write-Host "Validated empty distro payload: $actualHash" -ForegroundColor Green
