@@ -95,7 +95,7 @@ The installed runtime automation uses:
 
 The prerequisite helper handles WSL preparation and compatibility/restart reporting. The batch script handles WSL import, cleanup, desktop shortcut creation, hiding Inno internal uninstall files, and WSL unregister on uninstall. The launcher recovery script updates the launcher without starting the launcher UI.
 
-Registration detection uses the prerequisite helper's UTF-16-aware WSL reader, not batch text parsing. A failed registration check stops import and cleanup. Existing registrations are skipped before any update/import action, and a fresh import is checked again before reporting success. Failed import or cleanup leaves a clear incomplete-setup message and a nonzero silent-setup exit code; installed launcher files remain available for recovery.
+Registration detection uses the prerequisite helper's UTF-16-aware WSL reader, not batch text parsing. A failed registration check stops import and cleanup. The batch import step skips existing registrations before running its update/import actions, and a fresh import is checked again before reporting success. Failed import or cleanup leaves a clear incomplete-setup message and a nonzero silent-setup exit code; installed launcher files remain available for recovery.
 
 ## Build
 
