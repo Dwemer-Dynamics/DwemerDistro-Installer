@@ -333,7 +333,7 @@ sync
             sha256 = $sourceHash
         }
         distro_core = [ordered]@{
-            repository = "https://github.com/abeiro/dwemerdistro.git"
+            repository = "https://github.com/Dwemer-Dynamics/DwemerDistro-Core.git"
             commit = $coreCommit
             dirty = $coreDirty
         }
