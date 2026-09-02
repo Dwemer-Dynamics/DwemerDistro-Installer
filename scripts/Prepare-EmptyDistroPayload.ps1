@@ -104,8 +104,10 @@ function Assert-TarLayout {
     $dashboardFound = $false
     $identityInitializerFound = $false
     $freshImageMarkerFound = $false
+    $gitConfigEntries = [System.Collections.Generic.List[string]]::new()
     & tar.exe -tf $TarPath | ForEach-Object {
-        $entry = ($_ -replace "^\./", "").TrimEnd("/")
+        $archiveEntry = $_.TrimEnd("/")
+        $entry = ($archiveEntry -replace "^\./", "")
         if ($entry -eq "var/www/html/Dwemer-Dashboard/index.php") {
             $dashboardFound = $true
         }
@@ -113,6 +115,12 @@ function Assert-TarLayout {
         if ($entry -eq "var/lib/dwemerdistro/fresh-image") { $freshImageMarkerFound = $true }
         if ($entry -match '^etc/ssh/ssh_host_.*_key(\.pub)?$') {
             throw "Exported payload contains an inherited SSH host key: $entry"
+        }
+        if ($entry -match '^(home/[^/]+|root)/\.gitconfig$') {
+            throw "Exported payload contains inherited user Git configuration: $entry"
+        }
+        if ($entry -eq "etc/gitconfig" -or $entry -match '/\.git/config$') {
+            $gitConfigEntries.Add($archiveEntry)
         }
         foreach ($prefix in $forbiddenPrefixes) {
             if ($entry -eq $prefix -or $entry.StartsWith("$prefix/", [StringComparison]::Ordinal)) {
@@ -132,6 +140,20 @@ function Assert-TarLayout {
     $machineId = & tar.exe -xOf $TarPath ./etc/machine-id
     if ($LASTEXITCODE -ne 0 -or -not [string]::IsNullOrWhiteSpace(($machineId -join ""))) {
         throw "Exported payload must contain an empty machine-id."
+    }
+    foreach ($gitConfigEntry in $gitConfigEntries) {
+        $gitConfig = & tar.exe -xOf $TarPath $gitConfigEntry
+        if ($LASTEXITCODE -ne 0) {
+            throw "Could not inspect exported Git configuration: $gitConfigEntry"
+        }
+        $gitAuthConfig = $gitConfig |
+            & git.exe config --file - --get-regexp '^(credential(\..*)?\.helper|http(\..*)?\.extraheader)$' 2>$null
+        if ($LASTEXITCODE -eq 0) {
+            throw "Exported payload contains Git authentication configuration in ${gitConfigEntry}: $($gitAuthConfig -join ', ')"
+        }
+        if ($LASTEXITCODE -ne 1) {
+            throw "Could not validate exported Git configuration: $gitConfigEntry"
+        }
     }
 }
 
@@ -307,6 +329,22 @@ fi
 printf '[boot]\ncommand=/usr/local/bin/initialize_fresh_distro\n' > /etc/wsl.conf
 service ssh stop >/dev/null 2>&1 || true
 rm -f -- /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub
+# Fresh users must not inherit the image builder's identity or authentication settings.
+find /home -mindepth 2 -maxdepth 2 -type f -name .gitconfig -delete
+rm -f -- /root/.gitconfig
+sanitize_git_auth_config() {
+    local config_path="$1"
+    local auth_keys=""
+    [ -f "$config_path" ] || return 0
+    auth_keys="$(git config --file "$config_path" --name-only --get-regexp '^(credential(\..*)?\.helper|http(\..*)?\.extraheader)$' 2>/dev/null || true)"
+    while IFS= read -r auth_key; do
+        [ -z "$auth_key" ] || git config --file "$config_path" --unset-all "$auth_key"
+    done <<< "$auth_keys"
+}
+sanitize_git_auth_config /etc/gitconfig
+while IFS= read -r -d '' repo_config; do
+    sanitize_git_auth_config "$repo_config"
+done < <(find /home /var/www/html -path '*/.git/config' -type f -print0)
 rm -f -- /var/lib/dbus/machine-id /etc/machine-id
 install -m 444 /dev/null /etc/machine-id
 ln -s /etc/machine-id /var/lib/dbus/machine-id
@@ -357,6 +395,8 @@ sync
             portable_pgvector = $true
             pgvector_load_test_passed = $true
             inherited_host_keys_absent = $true
+            inherited_git_config_absent = $true
+            git_auth_config_absent = $true
             machine_id_empty = $true
             fresh_identity_initializer_installed = $true
         }
