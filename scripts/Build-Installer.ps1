@@ -95,6 +95,8 @@ function Assert-EmptyDistroPayload {
         throw "Release installers require a payload that verifies the netcat runtime dependency."
     }
     if ($manifest.validation.inherited_host_keys_absent -ne $true -or
+        $manifest.validation.inherited_git_config_absent -ne $true -or
+        $manifest.validation.git_auth_config_absent -ne $true -or
         $manifest.validation.machine_id_empty -ne $true -or
         $manifest.validation.fresh_identity_initializer_installed -ne $true) {
         throw "Release installers require a payload prepared with fresh-install identities."
@@ -137,8 +139,10 @@ function Assert-EmptyDistroPayload {
     $pgvectorFound = $false
     $identityInitializerFound = $false
     $freshImageMarkerFound = $false
+    $gitConfigEntries = [System.Collections.Generic.List[string]]::new()
     & tar.exe -tf $TarPath | ForEach-Object {
-        $entry = ($_ -replace "^\./", "").TrimEnd("/")
+        $archiveEntry = $_.TrimEnd("/")
+        $entry = ($archiveEntry -replace "^\./", "")
         if ($entry -eq "var/www/html/Dwemer-Dashboard/index.php") {
             $dashboardFound = $true
         }
@@ -149,6 +153,12 @@ function Assert-EmptyDistroPayload {
         if ($entry -eq "var/lib/dwemerdistro/fresh-image") { $freshImageMarkerFound = $true }
         if ($entry -match '^etc/ssh/ssh_host_.*_key(\.pub)?$') {
             throw "Distro payload contains an inherited SSH host key: $entry"
+        }
+        if ($entry -match '^(home/[^/]+|root)/\.gitconfig$') {
+            throw "Distro payload contains inherited user Git configuration: $entry"
+        }
+        if ($entry -eq "etc/gitconfig" -or $entry -match '/\.git/config$') {
+            $gitConfigEntries.Add($archiveEntry)
         }
         foreach ($prefix in $forbiddenPrefixes) {
             if ($entry -eq $prefix -or $entry.StartsWith("$prefix/", [StringComparison]::Ordinal)) {
@@ -171,6 +181,20 @@ function Assert-EmptyDistroPayload {
     $machineId = & tar.exe -xOf $TarPath ./etc/machine-id
     if ($LASTEXITCODE -ne 0 -or -not [string]::IsNullOrWhiteSpace(($machineId -join ""))) {
         throw "Distro payload must contain an empty machine-id."
+    }
+    foreach ($gitConfigEntry in $gitConfigEntries) {
+        $gitConfig = & tar.exe -xOf $TarPath $gitConfigEntry
+        if ($LASTEXITCODE -ne 0) {
+            throw "Could not inspect distro Git configuration: $gitConfigEntry"
+        }
+        $gitAuthConfig = $gitConfig |
+            & git.exe config --file - --get-regexp '^(credential(\..*)?\.helper|http(\..*)?\.extraheader)$' 2>$null
+        if ($LASTEXITCODE -eq 0) {
+            throw "Distro payload contains Git authentication configuration in ${gitConfigEntry}: $($gitAuthConfig -join ', ')"
+        }
+        if ($LASTEXITCODE -ne 1) {
+            throw "Could not validate distro Git configuration: $gitConfigEntry"
+        }
     }
 
     Write-Host "Validated empty distro payload: $actualHash" -ForegroundColor Green
