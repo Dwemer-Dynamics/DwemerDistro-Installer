@@ -318,6 +318,7 @@ test ! -e /var/lib/dwemerdistro/reign
 test ! -e /opt/dwemerdistro/reign
 test -x /usr/local/bin/ddistro_reign
 grep -Eq '^LANG="?C.UTF-8"?$' /etc/default/locale
+grep -Eq '^LC_ALL="?C.UTF-8"?$' /etc/default/locale
 test ! -e /var/www/html/data/dwemer.sql
 test -x /usr/local/bin/ddistro_server
 test -x /etc/start_env
