@@ -72,9 +72,9 @@ function Convert-ToWslPath {
 function Assert-EmptyServerState {
     param([Parameter(Mandatory = $true)][object]$Status)
 
-    $expected = @("herika", "stobe", "dialectic")
+    $expected = @("herika", "stobe", "dialectic", "reign")
     $servers = @($Status.servers)
-    if ($Status.schema_version -ne 1 -or $servers.Count -ne 3) {
+    if ($Status.schema_version -ne 1 -or $servers.Count -ne 4) {
         throw "Server manager returned an unexpected status contract."
     }
 
@@ -96,6 +96,9 @@ function Assert-TarLayout {
         "var/www/html/HerikaServer",
         "var/www/html/StobeServer",
         "var/www/html/DialecticServer",
+        "var/www/html/ReignServer",
+        "var/lib/dwemerdistro/reign",
+        "opt/dwemerdistro/reign",
         "var/www/html/data/dwemer.sql",
         "var/www/html/HerikaServer - Shortcut.lnk",
         "HerikaServer.lnk"
@@ -232,7 +235,9 @@ chown -R dwemer:dwemer /home/dwemer/dwemerdistro
 find /home/dwemer/dwemerdistro/bin /home/dwemer/dwemerdistro/etc -type f -exec sed -i 's/\r$//' {} +
 sed -i 's/\r$//' /home/dwemer/dwemerdistro/update.sh /home/dwemer/dwemerdistro/.version.txt
 chmod +x /home/dwemer/dwemerdistro/update.sh /home/dwemer/dwemerdistro/bin/*
-/home/dwemer/dwemerdistro/update.sh
+# Use the isolated cluster before Core initializes the UTF-8 database default.
+sed -ri 's/^[#[:space:]]*port[[:space:]]*=.*/port = 55432/' /etc/postgresql/*/main/postgresql.conf
+DDISTRO_POSTGRES_PORT=55432 /home/dwemer/dwemerdistro/update.sh
 # Dashboard is part of the base, not an optional game server. Pin its source so
 # this payload does not depend on a successful first-run network update.
 rm -rf -- /var/www/html/Dwemer-Dashboard
@@ -258,6 +263,12 @@ sed -ri 's/^[#[:space:]]*port[[:space:]]*=.*/port = 55432/' /etc/postgresql/*/ma
 DDISTRO_POSTGRES_PORT=55432 /usr/local/bin/ddistro_server uninstall herika --confirm PURGE-HERIKA
 DDISTRO_POSTGRES_PORT=55432 /usr/local/bin/ddistro_server uninstall stobe --confirm PURGE-STOBE
 DDISTRO_POSTGRES_PORT=55432 /usr/local/bin/ddistro_server uninstall dialectic --confirm PURGE-DIALECTIC
+# This imported staging distro is disposable. Reign's ordinary uninstall intentionally retains data.
+sudo -u postgres dropdb -p 55432 --if-exists Reign
+rm -rf -- /var/www/html/ReignServer /var/lib/dwemerdistro/reign /opt/dwemerdistro/reign
+rm -f -- /var/lib/dwemerdistro/servers/reign.state /run/dwemerdistro-reign/server.pid
+a2dissite reign >/dev/null 2>&1 || true
+rm -f -- /etc/apache2/sites-available/reign.conf
 rm -f -- /HerikaServer.lnk '/var/www/html/HerikaServer - Shortcut.lnk' /var/www/html/data/dwemer.sql
 rm -rf -- /tmp/dwemer-pgvector-portable.* /tmp/stobe_database_bootstrap.out /tmp/dialectic_database_bootstrap.out
 "@
@@ -274,6 +285,7 @@ rm -rf -- /tmp/dwemer-pgvector-portable.* /tmp/stobe_database_bootstrap.out /tmp
     Invoke-StagingBash -Command @'
 set -euo pipefail
 sudo -u postgres psql -X -p 55432 -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+SELECT 1 / CASE WHEN (SELECT pg_encoding_to_char(encoding) FROM pg_database WHERE datname='template1') = 'UTF8' THEN 1 ELSE 0 END AS default_utf8_check;
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS vector;
 LOAD 'vector';
@@ -301,6 +313,11 @@ set -e
 test ! -e /var/www/html/HerikaServer
 test ! -e /var/www/html/StobeServer
 test ! -e /var/www/html/DialecticServer
+test ! -e /var/www/html/ReignServer
+test ! -e /var/lib/dwemerdistro/reign
+test ! -e /opt/dwemerdistro/reign
+test -x /usr/local/bin/ddistro_reign
+grep -Eq '^LANG="?C.UTF-8"?$' /etc/default/locale
 test ! -e /var/www/html/data/dwemer.sql
 test -x /usr/local/bin/ddistro_server
 test -x /etc/start_env
@@ -390,6 +407,9 @@ sync
             forbidden_server_paths_absent = $true
             application_databases_absent = $true
             server_manager_installed = $true
+            reign_runtime_manager_installed = $true
+            default_database_utf8 = $true
+            default_locale_utf8 = $true
             netcat_available = $true
             dashboard_installed = $true
             portable_pgvector = $true
