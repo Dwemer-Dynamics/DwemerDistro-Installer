@@ -88,6 +88,11 @@ function Assert-EmptyDistroPayload {
     if ($manifest.schema_version -ne 1) {
         throw "Unsupported distro payload manifest schema: $($manifest.schema_version)"
     }
+    if ($manifest.validation.reign_runtime_manager_installed -ne $true -or
+        $manifest.validation.default_database_utf8 -ne $true -or
+        $manifest.validation.default_locale_utf8 -ne $true) {
+        throw "Rebuild the empty payload with Reign support and verified UTF-8 defaults."
+    }
     if ($manifest.distro_core.dirty -ne $false) {
         throw "Release installers require a payload built from a clean distro-core commit."
     }
@@ -120,7 +125,7 @@ function Assert-EmptyDistroPayload {
     }
 
     $servers = @($manifest.server_status.servers)
-    foreach ($product in @("herika", "stobe", "dialectic")) {
+    foreach ($product in @("herika", "stobe", "dialectic", "reign")) {
         $server = @($servers | Where-Object product -eq $product)
         if ($server.Count -ne 1 -or $server[0].state -ne "not-installed" -or $server[0].database_present -ne $false) {
             throw "Distro payload manifest does not prove that '$product' is absent."
@@ -131,6 +136,9 @@ function Assert-EmptyDistroPayload {
         "var/www/html/HerikaServer",
         "var/www/html/StobeServer",
         "var/www/html/DialecticServer",
+        "var/www/html/ReignServer",
+        "var/lib/dwemerdistro/reign",
+        "opt/dwemerdistro/reign",
         "var/www/html/data/dwemer.sql",
         "var/www/html/HerikaServer - Shortcut.lnk",
         "HerikaServer.lnk"
