@@ -264,7 +264,7 @@ DDISTRO_POSTGRES_PORT=55432 /usr/local/bin/ddistro_server uninstall herika --con
 DDISTRO_POSTGRES_PORT=55432 /usr/local/bin/ddistro_server uninstall stobe --confirm PURGE-STOBE
 DDISTRO_POSTGRES_PORT=55432 /usr/local/bin/ddistro_server uninstall dialectic --confirm PURGE-DIALECTIC
 # This imported staging distro is disposable. Reign's ordinary uninstall intentionally retains data.
-sudo -u postgres dropdb -p 55432 --if-exists Reign
+sudo -u postgres dropdb -p 55432 --if-exists reign
 rm -rf -- /var/www/html/ReignServer /var/lib/dwemerdistro/reign /opt/dwemerdistro/reign
 rm -f -- /var/lib/dwemerdistro/servers/reign.state /run/dwemerdistro-reign/server.pid
 a2dissite reign >/dev/null 2>&1 || true
