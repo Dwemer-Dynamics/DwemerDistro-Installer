@@ -125,7 +125,7 @@ function Assert-EmptyDistroPayload {
     }
 
     $servers = @($manifest.server_status.servers)
-    foreach ($product in @("herika", "stobe", "dialectic", "reign")) {
+    foreach ($product in @("herika", "lorkhan", "dialectic", "stobe", "reign")) {
         $server = @($servers | Where-Object product -eq $product)
         if ($server.Count -ne 1 -or $server[0].state -ne "not-installed" -or $server[0].database_present -ne $false) {
             throw "Distro payload manifest does not prove that '$product' is absent."
@@ -137,6 +137,11 @@ function Assert-EmptyDistroPayload {
         "var/www/html/StobeServer",
         "var/www/html/DialecticServer",
         "var/www/html/ReignServer",
+        "var/www/html/LorkhanServer",
+        "opt/dwemerdistro/sources/LorkhanServer",
+        "etc/lorkhanserver",
+        "var/lib/lorkhanserver",
+        "var/log/lorkhanserver",
         "var/lib/dwemerdistro/reign",
         "opt/dwemerdistro/reign",
         "var/www/html/data/dwemer.sql",
@@ -167,6 +172,9 @@ function Assert-EmptyDistroPayload {
         }
         if ($entry -eq "etc/gitconfig" -or $entry -match '/\.git/config$') {
             $gitConfigEntries.Add($archiveEntry)
+        }
+        if ($entry -match '^var/backups/lorkhanserver') {
+            throw "Payload contains retained LORKHAN data: $entry"
         }
         foreach ($prefix in $forbiddenPrefixes) {
             if ($entry -eq $prefix -or $entry.StartsWith("$prefix/", [StringComparison]::Ordinal)) {

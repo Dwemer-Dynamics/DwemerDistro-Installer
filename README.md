@@ -12,7 +12,7 @@ The installer is for the initial install path:
 
 Launcher-only auto-updates should be handled by the launcher/updater system later, not by re-shipping the WSL tar.
 
-Fresh WSL payloads contain the shared distro runtime but no game servers or application databases. Quickstart lets the user choose CHIM, Stobe, and Dialectic independently, and the launcher can install, repair, update, uninstall, or reinstall each server later.
+Fresh WSL payloads contain the shared distro runtime but no game servers or application databases. Quickstart lets the user choose CHIM, LORKHAN, Dialectic, Stobe, and Reign independently, and the launcher can install, repair, update, uninstall, or reinstall each server later.
 
 ## Default Layout
 
