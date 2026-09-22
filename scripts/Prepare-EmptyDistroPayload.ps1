@@ -274,6 +274,9 @@ DDISTRO_POSTGRES_PORT=55432 /usr/local/bin/ddistro_server uninstall dialectic --
 # Only this imported staging distro is disposable; never remove data from the source distro.
 service lorkhanserver-worker stop >/dev/null 2>&1 || true
 sudo -u postgres dropdb -p 55432 --if-exists lorkhan
+sudo -u postgres dropuser -p 55432 --if-exists lorkhan
+update-rc.d lorkhanserver-worker remove >/dev/null 2>&1 || true
+rm -f -- /var/log/apache2/lorkhanserver-access.log /var/log/apache2/lorkhanserver-error.log
 rm -rf -- /var/www/html/LorkhanServer /opt/dwemerdistro/sources/LorkhanServer /etc/lorkhanserver /var/lib/lorkhanserver /var/log/lorkhanserver
 find /var/backups -maxdepth 1 -name 'lorkhanserver*' -exec rm -rf -- {} +
 a2dissite lorkhanserver >/dev/null 2>&1 || true
