@@ -72,9 +72,9 @@ function Convert-ToWslPath {
 function Assert-EmptyServerState {
     param([Parameter(Mandatory = $true)][object]$Status)
 
-    $expected = @("herika", "stobe", "dialectic", "reign")
+    $expected = @("herika", "lorkhan", "dialectic", "stobe", "reign")
     $servers = @($Status.servers)
-    if ($Status.schema_version -ne 1 -or $servers.Count -ne 4) {
+    if ($Status.schema_version -ne 1 -or $servers.Count -ne 5) {
         throw "Server manager returned an unexpected status contract."
     }
 
@@ -97,6 +97,11 @@ function Assert-TarLayout {
         "var/www/html/StobeServer",
         "var/www/html/DialecticServer",
         "var/www/html/ReignServer",
+        "var/www/html/LorkhanServer",
+        "opt/dwemerdistro/sources/LorkhanServer",
+        "etc/lorkhanserver",
+        "var/lib/lorkhanserver",
+        "var/log/lorkhanserver",
         "var/lib/dwemerdistro/reign",
         "opt/dwemerdistro/reign",
         "var/www/html/data/dwemer.sql",
@@ -124,6 +129,9 @@ function Assert-TarLayout {
         }
         if ($entry -eq "etc/gitconfig" -or $entry -match '/\.git/config$') {
             $gitConfigEntries.Add($archiveEntry)
+        }
+        if ($entry -match '^var/backups/lorkhanserver') {
+            throw "Payload contains retained LORKHAN data: $entry"
         }
         foreach ($prefix in $forbiddenPrefixes) {
             if ($entry -eq $prefix -or $entry.StartsWith("$prefix/", [StringComparison]::Ordinal)) {
@@ -263,6 +271,16 @@ sed -ri 's/^[#[:space:]]*port[[:space:]]*=.*/port = 55432/' /etc/postgresql/*/ma
 DDISTRO_POSTGRES_PORT=55432 /usr/local/bin/ddistro_server uninstall herika --confirm PURGE-HERIKA
 DDISTRO_POSTGRES_PORT=55432 /usr/local/bin/ddistro_server uninstall stobe --confirm PURGE-STOBE
 DDISTRO_POSTGRES_PORT=55432 /usr/local/bin/ddistro_server uninstall dialectic --confirm PURGE-DIALECTIC
+# Only this imported staging distro is disposable; never remove data from the source distro.
+service lorkhanserver-worker stop >/dev/null 2>&1 || true
+sudo -u postgres dropdb -p 55432 --if-exists lorkhan
+sudo -u postgres dropuser -p 55432 --if-exists lorkhan
+update-rc.d lorkhanserver-worker remove >/dev/null 2>&1 || true
+rm -f -- /var/log/apache2/lorkhanserver-access.log /var/log/apache2/lorkhanserver-error.log
+rm -rf -- /var/www/html/LorkhanServer /opt/dwemerdistro/sources/LorkhanServer /etc/lorkhanserver /var/lib/lorkhanserver /var/log/lorkhanserver
+find /var/backups -maxdepth 1 -name 'lorkhanserver*' -exec rm -rf -- {} +
+a2dissite lorkhanserver >/dev/null 2>&1 || true
+rm -f -- /etc/apache2/sites-available/lorkhanserver.conf /etc/init.d/lorkhanserver-worker /var/lib/dwemerdistro/servers/lorkhan.state
 # This imported staging distro is disposable. Reign's ordinary uninstall intentionally retains data.
 sudo -u postgres dropdb -p 55432 --if-exists reign
 rm -rf -- /var/www/html/ReignServer /var/lib/dwemerdistro/reign /opt/dwemerdistro/reign
@@ -313,6 +331,9 @@ set -e
 test ! -e /var/www/html/HerikaServer
 test ! -e /var/www/html/StobeServer
 test ! -e /var/www/html/DialecticServer
+test ! -e /var/www/html/LorkhanServer
+test ! -e /etc/lorkhanserver
+test ! -e /var/lib/lorkhanserver
 test ! -e /var/www/html/ReignServer
 test ! -e /var/lib/dwemerdistro/reign
 test ! -e /opt/dwemerdistro/reign
@@ -340,8 +361,8 @@ test -x /usr/local/bin/initialize_fresh_distro
 command -v dbus-uuidgen >/dev/null
 command -v ssh-keygen >/dev/null
 command -v flock >/dev/null
-if [ -e /etc/wsl.conf ]; then
-    echo 'Review existing wsl.conf before adding the fresh-image boot command.' >&2
+if [ -e /etc/wsl.conf ] && ! cmp -s /etc/wsl.conf <(printf '[boot]\ncommand=/usr/local/bin/initialize_fresh_distro\n'); then
+    echo 'Review unexpected wsl.conf before preparing the fresh image.' >&2
     exit 1
 fi
 printf '[boot]\ncommand=/usr/local/bin/initialize_fresh_distro\n' > /etc/wsl.conf
