@@ -108,7 +108,8 @@ Install Inno Setup 6, then run:
   -SourceTarPath C:\path\to\DwemerAI4Skyrim3.tar `
   -DistroCorePath C:\path\to\dwemerdistro `
   -DashboardCommit <verified-40-character-Dashboard-main-commit> `
-  -OutputTarPath .\dist\DwemerDistro-empty.tar
+  -OutputTarPath .\dist\DwemerDistro-empty.tar `
+  -BuildRoot D:\build
 
 .\scripts\Build-Installer.ps1 `
   -DistroTarPath .\dist\DwemerDistro-empty.tar `
@@ -118,6 +119,10 @@ Install Inno Setup 6, then run:
 The payload preparation script imports the source tar into an isolated temporary WSL distribution, updates the distro core, installs the specified Dwemer-Dashboard commit, and purges all three game servers and their databases through `ddistro_server`. Dashboard and the shared Apache/PHP/PostgreSQL runtime remain installed. It validates the exported tar and writes a SHA-256 manifest beside it, including the Dashboard commit. The release installer rejects a missing manifest, a hash mismatch, a missing Dashboard, any included game server/database, or a payload built from a dirty distro-core worktree.
 
 Payload preparation also removes inherited per-user Git configuration and strips authentication settings from retained repository configuration so fresh installs do not receive the image builder's identity or credentials. Installer builds reject payloads containing a user `.gitconfig`, a system or repository credential helper, or an HTTP authorization header.
+
+The temporary staging distro disk needs tens of GB. It defaults to `%TEMP%\DwemerDistro-BaseBuild`; `-BuildRoot` places it under `<BuildRoot>\DwemerDistro-BaseBuild` instead. The root must be an existing folder on a fixed local drive, and redirected (junction or symbolic link) staging folders are refused. Only the uniquely named `DwemerDistro-BaseBuild-*` distribution created by the script is registered, and only its own folder is removed.
+
+Payload preparation applies the shared PHP security update (`8.2.35-1~deb12u1` or later from `bookworm-security`, CVE-2026-109618/CVE-2026-109619) through the Core updater's `ensure_php_security`. It then checks the PHP CLI and the enabled Apache PHP module independently of that helper (package state, `php` target, and the version compiled into each binary) and records package versions, runtime versions, and binary SHA-256 values under `php_security` in the manifest. Fresh payloads also start from the distro's default Apache `php.ini` and LM Studio catalog; existing installs keep their own copies. `Build-Installer.ps1` rejects a payload without current evidence and re-verifies the tar itself: every installed official PHP 8.2 package in its dpkg database must be at one fixed version that matches the evidence, no other PHP branch may be installed, the CLI and Apache module files must match their package checksums and the recorded hashes, and their embedded PHP versions must be 8.2.35 or later.
 
 The preparation step runs the existing portable-pgvector repair before export, verifies its generic x86-64 compiler target, and tests extension loading and a vector-distance query in a rolled-back PostgreSQL transaction. The manifest records the extension hash and validation results. Installer builds reject payloads without this proof, including the known CPU-specific binary, so users do not need to compile its replacement during their first mod installation.
 
