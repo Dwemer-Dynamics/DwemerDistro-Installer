@@ -76,6 +76,177 @@ function Reset-Staging {
         (Join-Path $stagingFull "Support") | Out-Null
 }
 
+# Debian 12 security fix for CVE-2026-109618 and CVE-2026-109619. Prepare-EmptyDistroPayload.ps1 records it.
+$phpFixedPackageVersion = '8.2.35-1~deb12u1'
+$phpFixedRuntimeVersion = [version]'8.2.35'
+
+function Test-AsciiDigit {
+    param([string]$Text, [int]$Index)
+    return $Index -lt $Text.Length -and $Text[$Index] -ge [char]'0' -and $Text[$Index] -le [char]'9'
+}
+
+# dpkg's character order: '~' before everything (even the end), letters before other symbols.
+function Get-DebianCharOrder {
+    param([string]$Text, [int]$Index)
+    if ($Index -ge $Text.Length -or (Test-AsciiDigit $Text $Index)) { return 0 }
+    $code = [int][char]$Text[$Index]
+    if (($code -ge 65 -and $code -le 90) -or ($code -ge 97 -and $code -le 122)) { return $code }
+    if ($code -eq 126) { return -1 }
+    return $code + 256
+}
+
+function Compare-DebianVersionPart {
+    param([string]$Left, [string]$Right)
+    $i = 0
+    $j = 0
+    while ($i -lt $Left.Length -or $j -lt $Right.Length) {
+        while (($i -lt $Left.Length -and -not (Test-AsciiDigit $Left $i)) -or
+               ($j -lt $Right.Length -and -not (Test-AsciiDigit $Right $j))) {
+            $leftOrder = Get-DebianCharOrder $Left $i
+            $rightOrder = Get-DebianCharOrder $Right $j
+            if ($leftOrder -ne $rightOrder) { return [Math]::Sign($leftOrder - $rightOrder) }
+            $i++
+            $j++
+        }
+        while ($i -lt $Left.Length -and $Left[$i] -eq [char]'0') { $i++ }
+        while ($j -lt $Right.Length -and $Right[$j] -eq [char]'0') { $j++ }
+        $firstDiff = 0
+        while ((Test-AsciiDigit $Left $i) -and (Test-AsciiDigit $Right $j)) {
+            if ($firstDiff -eq 0) { $firstDiff = [int][char]$Left[$i] - [int][char]$Right[$j] }
+            $i++
+            $j++
+        }
+        if (Test-AsciiDigit $Left $i) { return 1 }
+        if (Test-AsciiDigit $Right $j) { return -1 }
+        if ($firstDiff -ne 0) { return [Math]::Sign($firstDiff) }
+    }
+    return 0
+}
+
+# Same result as dpkg --compare-versions: -1, 0, or 1.
+function Compare-DebianVersion {
+    param([string]$Left, [string]$Right)
+    $parts = foreach ($version in @($Left, $Right)) {
+        if ($version -notmatch '^(?:([0-9]+):)?([0-9][A-Za-z0-9.+~:-]*?)(?:-([A-Za-z0-9.+~]+))?$') {
+            throw "Invalid Debian package version: $version"
+        }
+        , @([long]$(if ($Matches[1]) { $Matches[1] } else { 0 }), $Matches[2], [string]$Matches[3])
+    }
+    if ($parts[0][0] -ne $parts[1][0]) { return [Math]::Sign($parts[0][0] - $parts[1][0]) }
+    $upstream = Compare-DebianVersionPart $parts[0][1] $parts[1][1]
+    if ($upstream -ne 0) { return $upstream }
+    return Compare-DebianVersionPart $parts[0][2] $parts[1][2]
+}
+
+function Get-EmbeddedPhpVersion {
+    param([string]$Path)
+    # PHP_VERSION is compiled into each SAPI's X-Powered-By header string.
+    $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($Path))
+    $match = [regex]::Match($text, 'X-Powered-By: PHP/([0-9]+\.[0-9]+\.[0-9]+)')
+    if (-not $match.Success) {
+        throw "Could not read the PHP version embedded in $Path."
+    }
+    return $match.Groups[1].Value
+}
+
+function Assert-PackagedFile {
+    param([string]$ExtractRoot, [string]$Package, [string]$RelativePath, [string]$ExpectedSha256)
+    $path = Join-Path $ExtractRoot $RelativePath
+    $md5sums = Get-Content -LiteralPath (Join-Path $ExtractRoot "var\lib\dpkg\info\$Package.md5sums")
+    $entry = @($md5sums | Where-Object { $_ -match "^([0-9a-f]{32})  $([regex]::Escape($RelativePath))$" })
+    if ($entry.Count -ne 1) {
+        throw "Payload package $Package does not list $RelativePath."
+    }
+    $packagedMd5 = $entry[0].Substring(0, 32)
+    if ((Get-FileHash -Algorithm MD5 -LiteralPath $path).Hash.ToLowerInvariant() -ne $packagedMd5) {
+        throw "Payload file /$RelativePath does not match package $Package."
+    }
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -ne $ExpectedSha256) {
+        throw "Payload file /$RelativePath does not match its PHP security evidence."
+    }
+}
+
+# Check the exported tar itself, not only the version that the manifest claims.
+function Assert-PhpSecurityPayload {
+    param([Parameter(Mandatory = $true)][string]$TarPath, [Parameter(Mandatory = $true)][object]$Manifest)
+
+    $proof = $Manifest.php_security
+    if ($null -eq $proof -or $proof.schema_version -ne 1 -or $proof.helper_status -ne "fixed" -or
+        $Manifest.validation.php_security_fixed -ne $true -or $proof.mod_php.enabled -ne $true -or
+        (Compare-DebianVersion ([string]$proof.fixed_package_version) $phpFixedPackageVersion) -lt 0) {
+        throw "Release installers require current PHP security evidence ($phpFixedPackageVersion or later). Rebuild the payload with Prepare-EmptyDistroPayload.ps1."
+    }
+
+    $extractRoot = Join-Path ([IO.Path]::GetTempPath()) ("DwemerDistro-PhpProof-" + [Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $extractRoot | Out-Null
+    try {
+        & tar.exe -xf $TarPath -C $extractRoot ./var/lib/dpkg/status ./usr/bin/php8.2 `
+            ./usr/lib/apache2/modules/libphp8.2.so ./var/lib/dpkg/info/php8.2-cli.md5sums `
+            ./var/lib/dpkg/info/libapache2-mod-php8.2.md5sums
+        if ($LASTEXITCODE -ne 0) {
+            throw "Could not read PHP package state from the distro payload."
+        }
+
+        $installed = @{}
+        $statusText = [IO.File]::ReadAllText((Join-Path $extractRoot "var\lib\dpkg\status")) -replace "`r", ""
+        foreach ($stanza in ($statusText -split "`n`n")) {
+            $fields = @{}
+            foreach ($line in ($stanza -split "`n")) {
+                if ($line -match '^([A-Za-z0-9-]+):[ ]*(.*)$') { $fields[$Matches[1]] = $Matches[2] }
+            }
+            if (-not $fields.ContainsKey("Package")) { continue }
+            $source = if ($fields.ContainsKey("Source")) { ($fields["Source"] -split " ")[0] } else { $fields["Package"] }
+            if ($source -notmatch '^php[0-9]+\.[0-9]+$') { continue }
+            $status = [string]$fields["Status"]
+            if ($status -match ' (not-installed|config-files)$') { continue }
+            if ($source -ne "php8.2") {
+                throw "Distro payload contains an unsupported PHP branch package: $($fields["Package"])"
+            }
+            if ($status -ne "install ok installed") {
+                throw "Distro payload PHP package $($fields["Package"]) is not completely installed ($status)."
+            }
+            $installed[$fields["Package"]] = $fields["Version"]
+        }
+
+        foreach ($required in @("php8.2-cli", "php8.2-common", "libapache2-mod-php8.2")) {
+            if (-not $installed.ContainsKey($required)) {
+                throw "Distro payload is missing PHP package $required."
+            }
+        }
+        $versions = @($installed.Values | Sort-Object -Unique)
+        if ($versions.Count -ne 1 -or (Compare-DebianVersion $versions[0] $phpFixedPackageVersion) -lt 0) {
+            throw "Distro payload PHP packages are not all at $phpFixedPackageVersion or later: $(($installed.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ', ')"
+        }
+        $recorded = @{}
+        foreach ($package in @($proof.packages)) { $recorded[[string]$package.name] = [string]$package.version }
+        $recordedText = ($recorded.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ","
+        $installedText = ($installed.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ","
+        if ($recordedText -ne $installedText -or $proof.php_cli.version -ne $versions[0] -or $proof.mod_php.version -ne $versions[0]) {
+            throw "PHP security evidence is stale: it does not match the payload's installed PHP packages."
+        }
+
+        Assert-PackagedFile $extractRoot "php8.2-cli" "usr/bin/php8.2" ([string]$proof.php_cli.sha256)
+        Assert-PackagedFile $extractRoot "libapache2-mod-php8.2" "usr/lib/apache2/modules/libphp8.2.so" ([string]$proof.mod_php.sha256)
+        foreach ($runtime in @(
+            @("PHP CLI", (Join-Path $extractRoot "usr\bin\php8.2"), [string]$proof.php_cli.runtime_version),
+            @("Apache PHP module", (Join-Path $extractRoot "usr\lib\apache2\modules\libphp8.2.so"), [string]$proof.mod_php.runtime_version))) {
+            $embedded = Get-EmbeddedPhpVersion $runtime[1]
+            $parsed = [version]$embedded
+            if ($parsed.Major -ne 8 -or $parsed.Minor -ne 2 -or $parsed -lt $phpFixedRuntimeVersion -or $embedded -ne $runtime[2]) {
+                throw "$($runtime[0]) in the payload reports PHP $embedded; $phpFixedRuntimeVersion or later on 8.2 is required."
+            }
+        }
+        Write-Host "Validated PHP security update: $($versions[0])" -ForegroundColor Green
+    }
+    finally {
+        $finalExtractRoot = [IO.Path]::GetFullPath($extractRoot)
+        if ($finalExtractRoot.StartsWith([IO.Path]::GetFullPath([IO.Path]::GetTempPath()), [StringComparison]::OrdinalIgnoreCase) -and
+            (Split-Path -Leaf $finalExtractRoot) -like "DwemerDistro-PhpProof-*") {
+            Remove-Item -LiteralPath $finalExtractRoot -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 function Assert-EmptyDistroPayload {
     param([Parameter(Mandatory = $true)][string]$TarPath)
 
@@ -152,6 +323,7 @@ function Assert-EmptyDistroPayload {
     $pgvectorFound = $false
     $identityInitializerFound = $false
     $freshImageMarkerFound = $false
+    $modPhpEnabled = $false
     $gitConfigEntries = [System.Collections.Generic.List[string]]::new()
     & tar.exe -tf $TarPath | ForEach-Object {
         $archiveEntry = $_.TrimEnd("/")
@@ -159,6 +331,7 @@ function Assert-EmptyDistroPayload {
         if ($entry -eq "var/www/html/Dwemer-Dashboard/index.php") {
             $dashboardFound = $true
         }
+        if ($entry -eq "etc/apache2/mods-enabled/php8.2.load") { $modPhpEnabled = $true }
         if ($entry -eq $manifest.pgvector.library.TrimStart('/')) {
             $pgvectorFound = $true
         }
@@ -194,10 +367,14 @@ function Assert-EmptyDistroPayload {
     if (-not $identityInitializerFound -or -not $freshImageMarkerFound) {
         throw "Distro payload is missing fresh-install identity initialization."
     }
+    if (-not $modPhpEnabled) {
+        throw "Distro payload does not enable the Apache PHP 8.2 module."
+    }
     $machineId = & tar.exe -xOf $TarPath ./etc/machine-id
     if ($LASTEXITCODE -ne 0 -or -not [string]::IsNullOrWhiteSpace(($machineId -join ""))) {
         throw "Distro payload must contain an empty machine-id."
     }
+    Assert-PhpSecurityPayload -TarPath $TarPath -Manifest $manifest
     foreach ($gitConfigEntry in $gitConfigEntries) {
         $gitConfig = & tar.exe -xOf $TarPath $gitConfigEntry
         if ($LASTEXITCODE -ne 0) {

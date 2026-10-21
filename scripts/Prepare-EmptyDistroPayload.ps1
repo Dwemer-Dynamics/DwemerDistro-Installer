@@ -15,6 +15,9 @@ param(
 
     [string]$DistributionName = "DwemerDistro-BaseBuild-$PID",
 
+    # Parent folder for the temporary staging disk (tens of GB). Defaults to TEMP.
+    [string]$BuildRoot,
+
     [switch]$Force,
 
     [switch]$AllowDirtyDistroCore,
@@ -24,6 +27,10 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+
+# Debian 12 security fix for CVE-2026-109618 and CVE-2026-109619. Build-Installer.ps1 requires the same minimum.
+$PhpFixedPackageVersion = '8.2.35-1~deb12u1'
+$PhpFixedRuntimeVersion = '8.2.35'
 
 function Invoke-NativeChecked {
     param(
@@ -206,12 +213,34 @@ if ((Test-Path -LiteralPath $outputTar) -or (Test-Path -LiteralPath $outputManif
     Remove-Item -LiteralPath $outputManifest -Force -ErrorAction SilentlyContinue
 }
 
-$buildRoot = Join-Path ([IO.Path]::GetTempPath()) "DwemerDistro-BaseBuild"
+if ([string]::IsNullOrWhiteSpace($BuildRoot)) {
+    $buildParent = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+}
+else {
+    if ($BuildRoot -notmatch '^[A-Za-z]:[\\/]') {
+        throw "BuildRoot must be an absolute path on a local drive: $BuildRoot"
+    }
+    $buildParent = [IO.Path]::GetFullPath($BuildRoot)
+    if (-not (Test-Path -LiteralPath $buildParent -PathType Container)) {
+        throw "BuildRoot does not exist: $buildParent"
+    }
+    if ((New-Object IO.DriveInfo($buildParent.Substring(0, 1))).DriveType -ne [IO.DriveType]::Fixed) {
+        throw "BuildRoot must be on a fixed local drive: $buildParent"
+    }
+}
+$buildRoot = Join-Path $buildParent "DwemerDistro-BaseBuild"
 $installPath = Join-Path $buildRoot $DistributionName
 $resolvedBuildRoot = [IO.Path]::GetFullPath($buildRoot)
 $resolvedInstallPath = [IO.Path]::GetFullPath($installPath)
 if (-not $resolvedInstallPath.StartsWith("$resolvedBuildRoot\", [StringComparison]::OrdinalIgnoreCase)) {
     throw "Refusing staging path outside the dedicated build root: $resolvedInstallPath"
+}
+# Cleanup deletes below this folder, so it must not be redirected elsewhere.
+foreach ($stagingParent in @($buildParent, $resolvedBuildRoot)) {
+    if ((Test-Path -LiteralPath $stagingParent) -and
+        ((Get-Item -LiteralPath $stagingParent -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Refusing a redirected staging folder: $stagingParent"
+    }
 }
 if (Test-Path -LiteralPath $resolvedInstallPath) {
     throw "Staging install path already exists: $resolvedInstallPath"
@@ -224,6 +253,7 @@ $registered = $false
 $succeeded = $false
 $serverStatus = $null
 $pgvector = $null
+$phpSecurity = $null
 $sourceHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $sourceTar).Hash.ToLowerInvariant()
 
 try {
@@ -243,6 +273,10 @@ chown -R dwemer:dwemer /home/dwemer/dwemerdistro
 find /home/dwemer/dwemerdistro/bin /home/dwemer/dwemerdistro/etc -type f -exec sed -i 's/\r$//' {} +
 sed -i 's/\r$//' /home/dwemer/dwemerdistro/update.sh /home/dwemer/dwemerdistro/.version.txt
 chmod +x /home/dwemer/dwemerdistro/update.sh /home/dwemer/dwemerdistro/bin/*
+# Fresh images start from the shipped defaults; update.sh keeps existing copies unchanged.
+install -o root -g root -m 644 /home/dwemer/dwemerdistro/etc/php.ini /etc/php/8.2/apache2/php.ini
+install -o root -g root -m 644 /home/dwemer/dwemerdistro/etc/dwemerdistro-lmstudio.json /etc/dwemerdistro-lmstudio.json
+install -o root -g root -m 644 /home/dwemer/dwemerdistro/etc/cuda_config /etc/cuda_config
 # Use the isolated cluster before Core initializes the UTF-8 database default.
 sed -ri 's/^[#[:space:]]*port[[:space:]]*=.*/port = 55432/' /etc/postgresql/*/main/postgresql.conf
 DDISTRO_POSTGRES_PORT=55432 /home/dwemer/dwemerdistro/update.sh
@@ -325,6 +359,82 @@ esac
 printf '{"library":"%s","sha256":"%s","cpu_target":"x86-64"}\n' "$library" "$hash"
 '@
     $pgvector = (($pgvectorJson -join "`n") | ConvertFrom-Json)
+
+    # Prove the shared PHP CLI and Apache module carry the security fix, independently of the
+    # helper's own report, and keep the evidence that Build-Installer.ps1 checks against the tar.
+    $phpEvidenceScript = @'
+set -euo pipefail
+shopt -s inherit_errexit
+runtime_fixed() {
+    case "$1" in
+        8.2.*) dpkg --compare-versions "$1" ge "$FIXED_RUNTIME" ;;
+        *) return 1 ;;
+    esac
+}
+package_version() {
+    local state
+    state="$(dpkg-query -W -f='${db:Status-Abbrev}|${Version}' "$1")"
+    test "${state%%|*}" = 'ii '
+    dpkg --compare-versions "${state#*|}" ge "$FIXED_PACKAGE"
+    printf '%s' "${state#*|}"
+}
+evidence="$(/usr/local/bin/ensure_php_security --check --json)"
+helper_json="${evidence#DDISTRO_PHP_SECURITY }"
+test "$helper_json" != "$evidence"
+cli_package="$(package_version php8.2-cli)"
+mod_package="$(package_version libapache2-mod-php8.2)"
+test "$cli_package" = "$mod_package"
+test "$(readlink -f "$(command -v php)")" = /usr/bin/php8.2
+cli_runtime="$(/usr/bin/php8.2 -n -r 'echo PHP_VERSION;')"
+mod_runtime="$(LC_ALL=C grep -a -o -m 1 'X-Powered-By: PHP/[0-9][0-9.]*' /usr/lib/apache2/modules/libphp8.2.so | head -n 1 | sed 's#.*PHP/##')"
+runtime_fixed "$cli_runtime"
+runtime_fixed "$mod_runtime"
+a2query -q -m php8.2
+cmp -s /etc/php/8.2/apache2/php.ini /home/dwemer/dwemerdistro/etc/php.ini
+cli_sha="$(sha256sum /usr/bin/php8.2 | cut -d ' ' -f 1)"
+mod_sha="$(sha256sum /usr/lib/apache2/modules/libphp8.2.so | cut -d ' ' -f 1)"
+python3 - "$helper_json" "$FIXED_PACKAGE" "$FIXED_RUNTIME" "$cli_package" "$cli_runtime" "$cli_sha" "$mod_package" "$mod_runtime" "$mod_sha" <<'PY'
+import json, sys
+helper = json.loads(sys.argv[1])
+fixed_package, fixed_runtime, cli_package, cli_runtime, cli_sha, mod_package, mod_runtime, mod_sha = sys.argv[2:]
+packages = helper["packages"]
+names = {package["name"] for package in packages}
+if (helper["schema_version"] != 1 or helper["status"] != "fixed" or helper["fixed_package_version"] != fixed_package
+        or helper["php_cli_version"] != cli_runtime or helper["mod_php_runtime_version"] != mod_runtime
+        or helper["mod_php_package_version"] != mod_package
+        or helper["apache_php_module"] != "/usr/lib/apache2/modules/libphp8.2.so"
+        or helper["stale_processes"] != 0 or helper["process_scan"] != "complete"
+        or not {"php8.2-cli", "php8.2-common", "libapache2-mod-php8.2"} <= names
+        or any(package["version"] != cli_package for package in packages)):
+    sys.exit("PHP security helper evidence does not match the installed packages.")
+print(json.dumps({
+    "schema_version": 1,
+    "advisories": ["CVE-2026-109618", "CVE-2026-109619"],
+    "fixed_package_version": fixed_package,
+    "fixed_runtime_version": fixed_runtime,
+    "security_suite": helper["security_suite"],
+    "helper_status": helper["status"],
+    "php_cli": {"package": "php8.2-cli", "version": cli_package, "runtime_version": cli_runtime,
+                "binary": "/usr/bin/php8.2", "sha256": cli_sha},
+    "mod_php": {"package": "libapache2-mod-php8.2", "version": mod_package, "runtime_version": mod_runtime,
+                "library": "/usr/lib/apache2/modules/libphp8.2.so", "sha256": mod_sha, "enabled": True},
+    "packages": packages,
+    "apache_php_ini_is_distro_default": True,
+    "stale_processes": helper["stale_processes"],
+    "process_scan": helper["process_scan"],
+    "verified_at_utc": helper["checked_at_utc"],
+}))
+PY
+'@
+    $phpSecurityJson = Invoke-StagingBash -Command ("FIXED_PACKAGE='$PhpFixedPackageVersion'`nFIXED_RUNTIME='$PhpFixedRuntimeVersion'`n" + $phpEvidenceScript)
+    $phpSecurity = (($phpSecurityJson -join "`n") | ConvertFrom-Json)
+    if ($phpSecurity.helper_status -ne "fixed" -or $phpSecurity.stale_processes -ne 0 -or
+        $phpSecurity.process_scan -ne "complete" -or
+        $phpSecurity.fixed_package_version -ne $PhpFixedPackageVersion -or
+        $phpSecurity.php_cli.sha256 -notmatch '^[0-9a-f]{64}$' -or
+        $phpSecurity.mod_php.sha256 -notmatch '^[0-9a-f]{64}$') {
+        throw "Staging distro did not prove the PHP security update."
+    }
 
     Invoke-StagingBash -Command @"
 set -e
@@ -419,6 +529,7 @@ sync
             commit = $DashboardCommit
         }
         pgvector = $pgvector
+        php_security = $phpSecurity
         payload = [ordered]@{
             filename = $outputFile.Name
             size_bytes = $outputFile.Length
@@ -436,6 +547,7 @@ sync
             dashboard_installed = $true
             portable_pgvector = $true
             pgvector_load_test_passed = $true
+            php_security_fixed = $true
             inherited_host_keys_absent = $true
             inherited_git_config_absent = $true
             git_auth_config_absent = $true
