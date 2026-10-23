@@ -366,7 +366,7 @@ function Assert-EmptyDistroPayload {
     $freshImageMarkerFound = $false
     $modPhpEnabled = $false
     $assistantAllowed = @('agent/attestation.json', 'agent/serve.lock')
-    $assistantDirectories = @('', 'agent', 'agent/threads', 'tasks', 'codex-home')
+    $assistantDirectories = @('', 'agent', 'agent/threads', 'tasks', 'codex-home', 'api')
     $gitConfigEntries = [System.Collections.Generic.List[string]]::new()
     & tar.exe -tf $TarPath | ForEach-Object {
         $archiveEntry = $_.TrimEnd("/")
