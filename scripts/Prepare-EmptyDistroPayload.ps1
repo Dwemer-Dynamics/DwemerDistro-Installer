@@ -520,7 +520,7 @@ set -euo pipefail
 python3 - <<'PY'
 import hashlib, json, pathlib, subprocess
 paths = ["/usr/local/bin/" + p for p in ("ddistro_api", "ddistro_agent", "ddistro", "ddistro_changes",
-         "ddistro_access", "ddistro_exec", "ddistro_run", "install_assistant_runtime")] + [
+         "ddistro_access", "ddistro_exec", "ddistro_run", "ddistro_keys", "install_assistant_runtime")] + [
          "/opt/dwemerdistro-agent/runtime/codex-x86_64-unknown-linux-musl",
          "/opt/dwemerdistro-agent/runtime/codex-code-mode-host"]
 root = pathlib.Path("/var/lib/dwemerdistro/assistant")

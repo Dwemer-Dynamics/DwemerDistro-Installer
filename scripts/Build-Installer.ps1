@@ -261,7 +261,7 @@ function Assert-AssistantPayload {
         '/opt/dwemerdistro-agent/runtime/codex-code-mode-host' = '8724d73ec190536233ab4628d24a071bfbcf27e5124f08fe35129f26fe48b916'
     }
     $required = @('ddistro_api', 'ddistro_agent', 'ddistro', 'ddistro_changes', 'ddistro_access',
-        'ddistro_exec', 'ddistro_run', 'install_assistant_runtime') | ForEach-Object { '/usr/local/bin/' + $_ }
+        'ddistro_exec', 'ddistro_run', 'ddistro_keys', 'install_assistant_runtime') | ForEach-Object { '/usr/local/bin/' + $_ }
     $required = @($required) + @($pinned.Keys)
     $extractRoot = Join-Path ([IO.Path]::GetTempPath()) ('DwemerDistro-AssistantProof-' + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $extractRoot | Out-Null
