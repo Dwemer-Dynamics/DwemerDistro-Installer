@@ -484,6 +484,8 @@ rm -f -- /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub
 # This disposable image must not contain a builder's Assistant account, API tokens,
 # chats, memories or tasks. Recreate only empty state and the isolation attestation.
 rm -rf -- /var/lib/dwemerdistro/assistant
+# Shared provider keys are user credentials, never redistributable image state.
+rm -rf -- /var/lib/dwemerdistro/provider-keys
 /usr/local/bin/install_assistant_runtime --install-prerequisites
 /usr/local/bin/ddistro --json agent probe
 test ! -S /var/lib/dwemerdistro/assistant/api/control.sock
@@ -525,6 +527,7 @@ root = pathlib.Path("/var/lib/dwemerdistro/assistant")
 allowed = {"agent/attestation.json", "agent/serve.lock"}
 assert all(p.is_dir() or str(p.relative_to(root)) in allowed for p in root.rglob("*")), "Assistant state is not empty"
 assert not list(root.rglob("auth.json")), "Assistant account was inherited"
+assert not pathlib.Path('/var/lib/dwemerdistro/provider-keys').exists(), "Shared provider keys were inherited"
 assert json.loads(subprocess.check_output([paths[0], "protocol"]))["version"] == 1
 status = json.loads(subprocess.check_output(["/usr/local/bin/ddistro", "--json", "agent", "status"]))
 assert status["ok"] and status["data"]["probe_passed"], "Assistant isolation did not pass"

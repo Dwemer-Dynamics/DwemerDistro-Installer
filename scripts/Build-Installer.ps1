@@ -371,6 +371,9 @@ function Assert-EmptyDistroPayload {
     & tar.exe -tf $TarPath | ForEach-Object {
         $archiveEntry = $_.TrimEnd("/")
         $entry = ($archiveEntry -replace "^\./", "")
+        if ($entry -eq 'var/lib/dwemerdistro/provider-keys' -or $entry.StartsWith('var/lib/dwemerdistro/provider-keys/', [StringComparison]::Ordinal)) {
+            throw "Distro payload contains inherited provider credentials: $entry"
+        }
         if ($entry.StartsWith('var/lib/dwemerdistro/assistant/', [StringComparison]::Ordinal)) {
             $relative = $entry.Substring('var/lib/dwemerdistro/assistant/'.Length)
             if ($relative -notin $assistantAllowed -and $relative -notin $assistantDirectories) {
