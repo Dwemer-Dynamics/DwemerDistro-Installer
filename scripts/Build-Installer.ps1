@@ -371,6 +371,10 @@ function Assert-EmptyDistroPayload {
     & tar.exe -tf $TarPath | ForEach-Object {
         $archiveEntry = $_.TrimEnd("/")
         $entry = ($archiveEntry -replace "^\./", "")
+        if ($entry -in @('etc/dwemer/api-keys.key', 'etc/dwemer/shared-keys.env', 'etc/chim4-s5.env', 'etc/chim4-dialogue.env', 'etc/chim4-tts.env') -or
+            $entry -eq 'var/lib/dwemerdistro/shared-keys' -or $entry.StartsWith('var/lib/dwemerdistro/shared-keys/', [StringComparison]::Ordinal)) {
+            throw "Distro payload contains private global-key configuration or state: $entry"
+        }
         if ($entry -eq 'var/lib/dwemerdistro/provider-keys' -or $entry.StartsWith('var/lib/dwemerdistro/provider-keys/', [StringComparison]::Ordinal)) {
             throw "Distro payload contains inherited provider credentials: $entry"
         }

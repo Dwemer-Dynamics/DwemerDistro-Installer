@@ -337,6 +337,14 @@ rm -rf -- /tmp/dwemer-pgvector-portable.* /tmp/stobe_database_bootstrap.out /tmp
     $serverStatus = (($statusJson -join "`n") | ConvertFrom-Json)
     Assert-EmptyServerState -Status $serverStatus
 
+    Invoke-StagingBash -Command @'
+set -euo pipefail
+sudo -u postgres psql -X -p 55432 -d postgres -v ON_ERROR_STOP=1 -Atc "SELECT 1 / CASE WHEN NOT EXISTS (SELECT 1 FROM pg_database WHERE datname='dwemerdistro_keys') THEN 1 ELSE 0 END;"
+for config in /etc/chim4-s5.env /etc/chim4-dialogue.env /etc/chim4-tts.env; do
+    test ! -e "$config" || { echo 'Private CHIM configuration is present; preserve and inspect the staging image.' >&2; exit 1; }
+done
+'@
+
     # Validate the extension in a rolled-back transaction, leaving no bundled mod database.
     Invoke-StagingBash -Command @'
 set -euo pipefail
