@@ -22,6 +22,8 @@ param(
 
     [switch]$AllowDirtyDistroCore,
 
+    [string]$SharedKeysRuntimeBundle,
+
     [switch]$KeepFailedStaging
 )
 
@@ -264,6 +266,8 @@ try {
     $registered = $true
 
     $coreWslPath = Convert-ToWslPath -WindowsPath $distroCore
+    if (-not $SharedKeysRuntimeBundle) { throw "Provide the pinned code-only shared-key runtime bundle for this unpublished candidate." }
+    $keysBundleWslPath = Convert-ToWslPath -WindowsPath ([IO.Path]::GetFullPath($SharedKeysRuntimeBundle))
     Invoke-StagingBash -Command @"
 set -euo pipefail
 rm -rf -- /home/dwemer/dwemerdistro
@@ -279,7 +283,7 @@ install -o root -g root -m 644 /home/dwemer/dwemerdistro/etc/dwemerdistro-lmstud
 install -o root -g root -m 644 /home/dwemer/dwemerdistro/etc/cuda_config /etc/cuda_config
 # Use the isolated cluster before Core initializes the UTF-8 database default.
 sed -ri 's/^[#[:space:]]*port[[:space:]]*=.*/port = 55432/' /etc/postgresql/*/main/postgresql.conf
-PGPORT=55432 DDISTRO_POSTGRES_PORT=55432 /home/dwemer/dwemerdistro/update.sh
+PGPORT=55432 DDISTRO_POSTGRES_PORT=55432 DDISTRO_KEYS_IMAGE_BUILD=1 DDISTRO_KEYS_RUNTIME_BUNDLE='$keysBundleWslPath' /home/dwemer/dwemerdistro/update.sh
 # Dashboard is part of the base, not an optional game server. Pin its source so
 # this payload does not depend on a successful first-run network update.
 rm -rf -- /var/www/html/Dwemer-Dashboard
@@ -485,7 +489,8 @@ rm -f -- /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub
 # chats, memories or tasks. Recreate only empty state and the isolation attestation.
 rm -rf -- /var/lib/dwemerdistro/assistant
 # Shared provider keys are user credentials, never redistributable image state.
-rm -rf -- /var/lib/dwemerdistro/provider-keys
+rm -rf -- /var/lib/dwemerdistro/provider-keys /var/lib/dwemerdistro/shared-keys
+rm -f -- /etc/dwemer/api-keys.key /etc/dwemer/shared-keys.env
 /usr/local/bin/install_assistant_runtime --install-prerequisites
 /usr/local/bin/ddistro --json agent probe
 test ! -S /var/lib/dwemerdistro/assistant/api/control.sock
@@ -520,7 +525,7 @@ set -euo pipefail
 python3 - <<'PY'
 import hashlib, json, pathlib, subprocess
 paths = ["/usr/local/bin/" + p for p in ("ddistro_api", "ddistro_agent", "ddistro", "ddistro_changes",
-         "ddistro_access", "ddistro_exec", "ddistro_run", "ddistro_keys", "install_assistant_runtime")] + [
+         "ddistro_access", "ddistro_exec", "ddistro_run", "ddistro_keys", "install_shared_keys", "install_assistant_runtime")] + [
          "/opt/dwemerdistro-agent/runtime/codex-x86_64-unknown-linux-musl",
          "/opt/dwemerdistro-agent/runtime/codex-code-mode-host"]
 root = pathlib.Path("/var/lib/dwemerdistro/assistant")
@@ -528,6 +533,10 @@ allowed = {"agent/attestation.json", "agent/serve.lock"}
 assert all(p.is_dir() or str(p.relative_to(root)) in allowed for p in root.rglob("*")), "Assistant state is not empty"
 assert not list(root.rglob("auth.json")), "Assistant account was inherited"
 assert not pathlib.Path('/var/lib/dwemerdistro/provider-keys').exists(), "Shared provider keys were inherited"
+assert not pathlib.Path('/etc/dwemer/api-keys.key').exists(), "Encryption identity was inherited"
+assert not pathlib.Path('/etc/dwemer/shared-keys.env').exists(), "Database credentials were inherited"
+paths += [str(p) for p in pathlib.Path('/opt/dwemerdistro-keys').rglob('*') if p.is_file()]
+paths += ['/usr/local/lib/dwemerdistro/keys.php', '/usr/local/lib/dwemerdistro/shared_keys.php', '/usr/local/lib/dwemerdistro/native_keys.php', '/usr/local/lib/dwemerdistro/legacy_keys.php', '/usr/local/lib/dwemerdistro/legacy_keys.sql']
 assert json.loads(subprocess.check_output([paths[0], "protocol"]))["version"] == 1
 status = json.loads(subprocess.check_output(["/usr/local/bin/ddistro", "--json", "agent", "status"]))
 assert status["ok"] and status["data"]["probe_passed"], "Assistant isolation did not pass"
