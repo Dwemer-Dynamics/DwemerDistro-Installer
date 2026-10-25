@@ -247,6 +247,47 @@ function Assert-PhpSecurityPayload {
     }
 }
 
+# Verify the shipped binaries and empty Assistant state, independently of manifest claims.
+function Assert-AssistantPayload {
+    param([string]$TarPath, [object]$Manifest)
+
+    $proof = $Manifest.PSObject.Properties['assistant_runtime']
+    if ($null -eq $proof -or $proof.Value.api_version -ne 1 -or $proof.Value.state_empty -ne $true -or $proof.Value.probe_passed -ne $true) {
+        throw 'Rebuild the payload with Assistant API v1, its verified runtime and empty account state.'
+    }
+    $files = $proof.Value.files
+    $pinned = @{
+        '/opt/dwemerdistro-agent/runtime/codex-x86_64-unknown-linux-musl' = '399ff69c431c066e40de318fba45c2b07f45a76b19939d247ee4828fc70c4215'
+        '/opt/dwemerdistro-agent/runtime/codex-code-mode-host' = '8724d73ec190536233ab4628d24a071bfbcf27e5124f08fe35129f26fe48b916'
+    }
+    $required = @('ddistro_api', 'ddistro_agent', 'ddistro', 'ddistro_changes', 'ddistro_access',
+        'ddistro_exec', 'ddistro_run', 'ddistro_keys', 'install_shared_keys', 'install_assistant_runtime') | ForEach-Object { '/usr/local/bin/' + $_ }
+    $required = @($required) + @($pinned.Keys) + @('/opt/dwemerdistro-keys/Config/Autoloader.php', '/opt/dwemerdistro-keys/Core/ApiKeyManager/ApiKeyManager.php', '/opt/dwemerdistro-keys/schema.sql', '/opt/dwemerdistro-keys/.bundle-sha256', '/usr/local/lib/dwemerdistro/keys.php', '/usr/local/lib/dwemerdistro/shared_keys.php')
+    $extractRoot = Join-Path ([IO.Path]::GetTempPath()) ('DwemerDistro-AssistantProof-' + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $extractRoot | Out-Null
+    try {
+        $entries = @($required | ForEach-Object { '.' + $_ })
+        & tar.exe -xf $TarPath -C $extractRoot @entries
+        if ($LASTEXITCODE -ne 0) { throw 'Assistant payload is missing required runtime files.' }
+        foreach ($path in $required) {
+            $property = $files.PSObject.Properties[$path]
+            if ($null -eq $property -or $property.Value -notmatch '^[0-9a-f]{64}$') {
+                throw "Assistant payload lacks a verified hash: $path"
+            }
+            $expected = [string]$property.Value
+            if ($pinned.ContainsKey($path) -and $expected -ne $pinned[$path]) {
+                throw "Assistant runtime is not the reviewed pinned build: $path"
+            }
+            $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $extractRoot $path.TrimStart('/'))).Hash.ToLowerInvariant()
+            if ($actual -ne $expected) { throw "Assistant runtime hash mismatch: $path" }
+        }
+    }
+    finally {
+        # Only the unique temporary proof directory created above may be removed.
+        Remove-Item -LiteralPath $extractRoot -Recurse -Force
+    }
+}
+
 function Assert-EmptyDistroPayload {
     param([Parameter(Mandatory = $true)][string]$TarPath)
 
@@ -324,10 +365,28 @@ function Assert-EmptyDistroPayload {
     $identityInitializerFound = $false
     $freshImageMarkerFound = $false
     $modPhpEnabled = $false
+    $assistantAllowed = @('agent/attestation.json', 'agent/serve.lock')
+    $assistantDirectories = @('', 'agent', 'agent/threads', 'tasks', 'codex-home', 'api')
     $gitConfigEntries = [System.Collections.Generic.List[string]]::new()
     & tar.exe -tf $TarPath | ForEach-Object {
         $archiveEntry = $_.TrimEnd("/")
         $entry = ($archiveEntry -replace "^\./", "")
+        if ($entry -in @('etc/dwemer/api-keys.key', 'etc/dwemer/shared-keys.env', 'etc/chim4-s5.env', 'etc/chim4-dialogue.env', 'etc/chim4-tts.env') -or
+            $entry -eq 'var/lib/dwemerdistro/shared-keys' -or $entry.StartsWith('var/lib/dwemerdistro/shared-keys/', [StringComparison]::Ordinal)) {
+            throw "Distro payload contains private global-key configuration or state: $entry"
+        }
+        if ($entry -eq 'var/lib/dwemerdistro/provider-keys' -or $entry.StartsWith('var/lib/dwemerdistro/provider-keys/', [StringComparison]::Ordinal)) {
+            throw "Distro payload contains inherited provider credentials: $entry"
+        }
+        if ($entry.StartsWith('var/lib/dwemerdistro/assistant/', [StringComparison]::Ordinal)) {
+            $relative = $entry.Substring('var/lib/dwemerdistro/assistant/'.Length)
+            if ($relative -notin $assistantAllowed -and $relative -notin $assistantDirectories) {
+                throw "Distro payload contains inherited Assistant data: $entry"
+            }
+        }
+        if ($entry -match '^(home/[^/]+|root)/\.(codex|claude)(/|$)') {
+            throw "Distro payload contains inherited coding-agent account data: $entry"
+        }
         if ($entry -eq "var/www/html/Dwemer-Dashboard/index.php") {
             $dashboardFound = $true
         }
@@ -375,6 +434,7 @@ function Assert-EmptyDistroPayload {
         throw "Distro payload must contain an empty machine-id."
     }
     Assert-PhpSecurityPayload -TarPath $TarPath -Manifest $manifest
+    Assert-AssistantPayload -TarPath $TarPath -Manifest $manifest
     foreach ($gitConfigEntry in $gitConfigEntries) {
         $gitConfig = & tar.exe -xOf $TarPath $gitConfigEntry
         if ($LASTEXITCODE -ne 0) {

@@ -22,6 +22,8 @@ param(
 
     [switch]$AllowDirtyDistroCore,
 
+    [string]$SharedKeysRuntimeBundle,
+
     [switch]$KeepFailedStaging
 )
 
@@ -264,11 +266,13 @@ try {
     $registered = $true
 
     $coreWslPath = Convert-ToWslPath -WindowsPath $distroCore
+    if (-not $SharedKeysRuntimeBundle) { throw "Provide the pinned code-only shared-key runtime bundle for this unpublished candidate." }
+    $keysBundleWslPath = Convert-ToWslPath -WindowsPath ([IO.Path]::GetFullPath($SharedKeysRuntimeBundle))
     Invoke-StagingBash -Command @"
 set -euo pipefail
 rm -rf -- /home/dwemer/dwemerdistro
 install -d -o dwemer -g dwemer /home/dwemer/dwemerdistro
-cp -a '$coreWslPath/bin' '$coreWslPath/etc' '$coreWslPath/update.sh' '$coreWslPath/.version.txt' /home/dwemer/dwemerdistro/
+cp -a '$coreWslPath/bin' '$coreWslPath/etc' '$coreWslPath/update.sh' '$coreWslPath/.version.txt' '$coreWslPath/system-release.json' /home/dwemer/dwemerdistro/
 chown -R dwemer:dwemer /home/dwemer/dwemerdistro
 find /home/dwemer/dwemerdistro/bin /home/dwemer/dwemerdistro/etc -type f -exec sed -i 's/\r$//' {} +
 sed -i 's/\r$//' /home/dwemer/dwemerdistro/update.sh /home/dwemer/dwemerdistro/.version.txt
@@ -279,7 +283,7 @@ install -o root -g root -m 644 /home/dwemer/dwemerdistro/etc/dwemerdistro-lmstud
 install -o root -g root -m 644 /home/dwemer/dwemerdistro/etc/cuda_config /etc/cuda_config
 # Use the isolated cluster before Core initializes the UTF-8 database default.
 sed -ri 's/^[#[:space:]]*port[[:space:]]*=.*/port = 55432/' /etc/postgresql/*/main/postgresql.conf
-DDISTRO_POSTGRES_PORT=55432 /home/dwemer/dwemerdistro/update.sh
+PGPORT=55432 DDISTRO_POSTGRES_PORT=55432 DDISTRO_KEYS_IMAGE_BUILD=1 DDISTRO_KEYS_RUNTIME_BUNDLE='$keysBundleWslPath' /home/dwemer/dwemerdistro/update.sh
 # Dashboard is part of the base, not an optional game server. Pin its source so
 # this payload does not depend on a successful first-run network update.
 rm -rf -- /var/www/html/Dwemer-Dashboard
@@ -332,6 +336,14 @@ rm -rf -- /tmp/dwemer-pgvector-portable.* /tmp/stobe_database_bootstrap.out /tmp
     }
     $serverStatus = (($statusJson -join "`n") | ConvertFrom-Json)
     Assert-EmptyServerState -Status $serverStatus
+
+    Invoke-StagingBash -Command @'
+set -euo pipefail
+sudo -u postgres psql -X -p 55432 -d postgres -v ON_ERROR_STOP=1 -Atc "SELECT 1 / CASE WHEN NOT EXISTS (SELECT 1 FROM pg_database WHERE datname='dwemerdistro_keys') THEN 1 ELSE 0 END;"
+for config in /etc/chim4-s5.env /etc/chim4-dialogue.env /etc/chim4-tts.env; do
+    test ! -e "$config" || { echo 'Private CHIM configuration is present; preserve and inspect the staging image.' >&2; exit 1; }
+done
+'@
 
     # Validate the extension in a rolled-back transaction, leaving no bundled mod database.
     Invoke-StagingBash -Command @'
@@ -459,6 +471,9 @@ command -v php >/dev/null 2>&1
 command -v nc >/dev/null 2>&1
 service apache2 stop >/dev/null 2>&1 || true
 service postgresql stop >/dev/null 2>&1 || true
+# Downloaded Debian packages are rebuildable cache, not runtime. Keep the tar
+# below Inno Setup's single-file input limit after adding the Assistant binaries.
+apt-get clean
 find /etc/postgresql -mindepth 3 -maxdepth 3 -type f -name postgresql.conf -print -quit | grep -q .
 sed -ri 's/^[#[:space:]]*port[[:space:]]*=.*/port = 5432/' /etc/postgresql/*/main/postgresql.conf
 rm -rf -- /tmp/* /var/tmp/*
@@ -478,6 +493,16 @@ fi
 printf '[boot]\ncommand=/usr/local/bin/initialize_fresh_distro\n' > /etc/wsl.conf
 service ssh stop >/dev/null 2>&1 || true
 rm -f -- /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub
+# This disposable image must not contain a builder's Assistant account, API tokens,
+# chats, memories or tasks. Recreate only empty state and the isolation attestation.
+rm -rf -- /var/lib/dwemerdistro/assistant
+# Shared provider keys are user credentials, never redistributable image state.
+rm -rf -- /var/lib/dwemerdistro/provider-keys /var/lib/dwemerdistro/shared-keys
+rm -f -- /etc/dwemer/api-keys.key /etc/dwemer/shared-keys.env
+/usr/local/bin/install_assistant_runtime --install-prerequisites
+/usr/local/bin/ddistro --json agent probe
+test ! -S /var/lib/dwemerdistro/assistant/api/control.sock
+rm -rf -- /var/lib/dwemerdistro/assistant/api
 # Fresh users must not inherit the image builder's identity or authentication settings.
 find /home -mindepth 2 -maxdepth 2 -type f -name .gitconfig -delete
 rm -f -- /root/.gitconfig
@@ -503,6 +528,31 @@ chmod 600 /var/lib/dwemerdistro/fresh-image
 sync
 '@
 
+    $assistantRuntime = (Invoke-StagingBash -Command @'
+set -euo pipefail
+python3 - <<'PY'
+import hashlib, json, pathlib, subprocess
+paths = ["/usr/local/bin/" + p for p in ("ddistro_api", "ddistro_agent", "ddistro", "ddistro_changes",
+         "ddistro_access", "ddistro_exec", "ddistro_run", "ddistro_keys", "install_shared_keys", "install_assistant_runtime")] + [
+         "/opt/dwemerdistro-agent/runtime/codex-x86_64-unknown-linux-musl",
+         "/opt/dwemerdistro-agent/runtime/codex-code-mode-host"]
+root = pathlib.Path("/var/lib/dwemerdistro/assistant")
+allowed = {"agent/attestation.json", "agent/serve.lock"}
+assert all(p.is_dir() or str(p.relative_to(root)) in allowed for p in root.rglob("*")), "Assistant state is not empty"
+assert not list(root.rglob("auth.json")), "Assistant account was inherited"
+assert not pathlib.Path('/var/lib/dwemerdistro/provider-keys').exists(), "Shared provider keys were inherited"
+assert not pathlib.Path('/etc/dwemer/api-keys.key').exists(), "Encryption identity was inherited"
+assert not pathlib.Path('/etc/dwemer/shared-keys.env').exists(), "Database credentials were inherited"
+paths += [str(p) for p in pathlib.Path('/opt/dwemerdistro-keys').rglob('*') if p.is_file()]
+paths += ['/usr/local/lib/dwemerdistro/keys.php', '/usr/local/lib/dwemerdistro/shared_keys.php', '/usr/local/lib/dwemerdistro/native_keys.php', '/usr/local/lib/dwemerdistro/legacy_keys.php', '/usr/local/lib/dwemerdistro/legacy_keys.sql']
+assert json.loads(subprocess.check_output([paths[0], "protocol"]))["version"] == 1
+status = json.loads(subprocess.check_output(["/usr/local/bin/ddistro", "--json", "agent", "status"]))
+assert status["ok"] and status["data"]["probe_passed"], "Assistant isolation did not pass"
+print(json.dumps({"api_version": 1, "state_empty": True, "probe_passed": True, "files": {
+    p: hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest() for p in paths}}))
+PY
+'@) | ConvertFrom-Json
+
     Invoke-NativeChecked -FilePath "wsl.exe" -ArgumentList @("--terminate", $DistributionName) `
         -FailureMessage "Could not stop the staging distro before export"
     Invoke-NativeChecked -FilePath "wsl.exe" -ArgumentList @("--export", $DistributionName, $outputTar) `
@@ -511,6 +561,9 @@ sync
     Assert-TarLayout -TarPath $outputTar
 
     $outputFile = Get-Item -LiteralPath $outputTar
+    if ($outputFile.Length -gt 4200000000) {
+        throw 'Prepared payload exceeds the single-file installer limit. Remove rebuildable build caches and prepare it again.'
+    }
     $outputHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $outputTar).Hash.ToLowerInvariant()
     $manifest = [ordered]@{
         schema_version = 1
@@ -535,6 +588,7 @@ sync
             size_bytes = $outputFile.Length
             sha256 = $outputHash
         }
+        assistant_runtime = $assistantRuntime
         server_status = $serverStatus
         validation = [ordered]@{
             forbidden_server_paths_absent = $true
