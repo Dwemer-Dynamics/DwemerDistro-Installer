@@ -28,6 +28,8 @@ DefaultGroupName=DwemerDistro
 ; The WSL ownership guard supports only local, absolute, non-redirected paths.
 AllowUNCPath=no
 AllowNetworkDrive=no
+; Always show the folder page so the space check is visible on reinstalls too.
+DisableDirPage=no
 DisableProgramGroupPage=yes
 OutputDir=..\dist
 OutputBaseFilename=DwemerDistroInstaller
@@ -44,8 +46,10 @@ UninstallDisplayIcon={app}\{#LauncherExeName}
 SetupIconFile=..\staging\Distro\Misc\ddistro.ico
 
 [Messages]
+; The folder page shows its own space line, including the WSL disk.
 DiskSpaceMBLabel=
 DiskSpaceGBLabel=
+PrepareToInstallNeedsRestart=After Windows restarts, run the DwemerDistro installer again to finish setup.%n%nRestart Windows now?
 
 [InstallDelete]
 Type: filesandordirs; Name: "{app}\Payload"
@@ -93,6 +97,7 @@ Type: files; Name: "{app}\Manual WSL Uninstall.txt"
 Type: files; Name: "{app}\Uninstall Distro.bat"
 Type: files; Name: "{app}\Update Launcher.bat"
 Type: files; Name: "{app}\Logs\install.log"
+Type: files; Name: "{app}\Logs\install-stage.txt"
 Type: files; Name: "{app}\Logs\bootstrap.log"
 Type: files; Name: "{app}\Logs\uninstall.log"
 Type: files; Name: "{app}\Logs\windows-features.log"
@@ -100,232 +105,405 @@ Type: files; Name: "{app}\Logs\launcher-recovery-update.log"
 Type: filesandordirs; Name: "{app}\LauncherBackup"
 
 [Code]
+const
+  ModeFull = 0;
+  ModeFullManualWsl = 1;
+  ModeLauncherOnly = 2;
+  { Full install = about 5 GB of extracted files plus the WSL disk created by wsl --import.
+    A laptop with about 10 GB free failed; 15 GB is a conservative gate. }
+  FullInstallRequiredGB = 15;
+  LauncherOnlyRequiredGB = 1;
+  StageNone = 0;
+  StagePrereq = 1;
+  StageImport = 2;
+
 var
-  WslSetupPage: TWizardPage;
-  PrepareWslCheckBox: TNewCheckBox;
-  InstallWslCheckBox: TNewCheckBox;
-  DeleteDistroFolderCheckBox: TNewCheckBox;
+  SpaceLabel: TNewStaticText;
+  AdvancedCheckBox: TNewCheckBox;
+  AdvancedPage: TWizardPage;
+  FullRadio: TNewRadioButton;
+  ManualWslRadio: TNewRadioButton;
+  LauncherOnlyRadio: TNewRadioButton;
+  AdvancedSpaceLabel: TNewStaticText;
+  PrereqPage: TOutputMarqueeProgressWizardPage;
+  PreparingOpenLogButton: TNewButton;
+  StartLauncherCheckBox: TNewCheckBox;
   CreateDesktopShortcutCheckBox: TNewCheckBox;
-  WslLocationLabel: TNewStaticText;
-  WslNotesLabel: TNewStaticText;
+  FinishedOpenLogButton: TNewButton;
+  PrereqRan: Boolean;
+  PrereqExitCode: Integer;
   WslImportFailed: Boolean;
   WslImportStartFailed: Boolean;
   WslImportExitCode: Integer;
+  ProgressTimerID: LongWord;
+  ProgressStartTick: LongWord;
+  ProgressStage: Integer;
+  InProgressTimer: Boolean;
+  PrevDirEditChange: TNotifyEvent;
 
-procedure UpdateWslSetupControls();
+function SetTimer(hWnd, nIDEvent, uElapse, lpTimerFunc: LongWord): LongWord;
+  external 'SetTimer@user32.dll stdcall';
+function KillTimer(hWnd, uIDEvent: LongWord): Integer;
+  external 'KillTimer@user32.dll stdcall';
+function GetTickCount(): LongWord;
+  external 'GetTickCount@kernel32.dll stdcall';
+
+function GetSetupMode(): Integer;
 begin
-  if PrepareWslCheckBox <> nil then begin
-    PrepareWslCheckBox.Enabled := InstallWslCheckBox.Checked;
-  end;
-
-  if DeleteDistroFolderCheckBox <> nil then begin
-    DeleteDistroFolderCheckBox.Enabled := InstallWslCheckBox.Checked;
-    if not InstallWslCheckBox.Checked then begin
-      DeleteDistroFolderCheckBox.Checked := False;
-    end;
-  end;
-end;
-
-procedure InstallWslCheckBoxClick(Sender: TObject);
-begin
-  UpdateWslSetupControls();
-end;
-
-procedure InitializeWizard();
-begin
-  WslSetupPage :=
-    CreateCustomPage(
-      wpSelectDir,
-      'DwemerDistro WSL Setup',
-      'Choose how the initial WSL distro should be installed.'
-    );
-
-  PrepareWslCheckBox := TNewCheckBox.Create(WslSetupPage);
-  PrepareWslCheckBox.Parent := WslSetupPage.Surface;
-  PrepareWslCheckBox.Left := 0;
-  PrepareWslCheckBox.Top := 0;
-  PrepareWslCheckBox.Width := WslSetupPage.SurfaceWidth;
-  PrepareWslCheckBox.Height := ScaleY(24);
-  PrepareWslCheckBox.Caption := 'Prepare WSL automatically (recommended)';
-  PrepareWslCheckBox.Checked := True;
-
-  InstallWslCheckBox := TNewCheckBox.Create(WslSetupPage);
-  InstallWslCheckBox.Parent := WslSetupPage.Surface;
-  InstallWslCheckBox.Left := 0;
-  InstallWslCheckBox.Top := ScaleY(30);
-  InstallWslCheckBox.Width := WslSetupPage.SurfaceWidth;
-  InstallWslCheckBox.Height := ScaleY(24);
-  InstallWslCheckBox.Caption := 'Install WSL DwemerDistro';
-  InstallWslCheckBox.Checked := True;
-  InstallWslCheckBox.OnClick := @InstallWslCheckBoxClick;
-
-  DeleteDistroFolderCheckBox := TNewCheckBox.Create(WslSetupPage);
-  DeleteDistroFolderCheckBox.Parent := WslSetupPage.Surface;
-  DeleteDistroFolderCheckBox.Left := 0;
-  DeleteDistroFolderCheckBox.Top := ScaleY(60);
-  DeleteDistroFolderCheckBox.Width := WslSetupPage.SurfaceWidth;
-  DeleteDistroFolderCheckBox.Height := ScaleY(24);
-  DeleteDistroFolderCheckBox.Caption := 'Cleanup unused distro files after install';
-  DeleteDistroFolderCheckBox.Checked := False;
-
-  WslLocationLabel := TNewStaticText.Create(WslSetupPage);
-  WslLocationLabel.Parent := WslSetupPage.Surface;
-  WslLocationLabel.Left := 0;
-  WslLocationLabel.Top := ScaleY(96);
-  WslLocationLabel.Width := WslSetupPage.SurfaceWidth;
-  WslLocationLabel.Height := ScaleY(40);
-
-  WslNotesLabel := TNewStaticText.Create(WslSetupPage);
-  WslNotesLabel.Parent := WslSetupPage.Surface;
-  WslNotesLabel.Left := 0;
-  WslNotesLabel.Top := ScaleY(142);
-  WslNotesLabel.Width := WslSetupPage.SurfaceWidth;
-  WslNotesLabel.Height := ScaleY(130);
-  WslNotesLabel.Caption :=
-    'DwemerDistro can prepare Windows Subsystem for Linux automatically without PowerShell or Ubuntu.' + #13#10 + #13#10 +
-    'Windows may need a restart before import can continue. If that happens, restart Windows and run this installer again.' + #13#10 + #13#10 +
-    'After WSL is ready, this installer imports its own DwemerAI4Skyrim3 distro.' + #13#10 + #13#10 +
-    'If DwemerAI4Skyrim3 is already registered for this Windows user, the import step will be skipped.';
-
-  CreateDesktopShortcutCheckBox := TNewCheckBox.Create(WizardForm);
-  CreateDesktopShortcutCheckBox.Parent := WizardForm.FinishedPage;
-  CreateDesktopShortcutCheckBox.Left := WizardForm.FinishedLabel.Left;
-  CreateDesktopShortcutCheckBox.Top := WizardForm.FinishedLabel.Top + WizardForm.FinishedLabel.Height + ScaleY(16);
-  CreateDesktopShortcutCheckBox.Width := WizardForm.FinishedPage.ClientWidth - CreateDesktopShortcutCheckBox.Left;
-  CreateDesktopShortcutCheckBox.Height := ScaleY(24);
-  CreateDesktopShortcutCheckBox.Caption := 'Create a Desktop shortcut for all users';
-  CreateDesktopShortcutCheckBox.Checked := True;
-  CreateDesktopShortcutCheckBox.Visible := False;
-
-  UpdateWslSetupControls();
-end;
-
-function GetWslImportFailureDetails(): String;
-begin
-  if WslImportStartFailed then begin
-    Result := 'The WSL setup step could not be started (error code ' + IntToStr(WslImportExitCode) + ').';
-  end else begin
-    Result := 'The WSL setup step failed with exit code ' + IntToStr(WslImportExitCode) + '.';
-  end;
-  Result := Result + #13#10 + 'Log file: ' + ExpandConstant('{app}\Logs\install.log');
-end;
-
-{ A failed import must never be presented as a completed setup. }
-procedure ApplyWslImportFailureToFinishedPage();
-begin
-  WizardForm.FinishedHeadingLabel.Caption := 'Setup finished with errors';
-  WizardForm.FinishedLabel.Height :=
-    WizardForm.FinishedPage.ClientHeight - WizardForm.FinishedLabel.Top;
-  WizardForm.FinishedLabel.Caption :=
-    'The DwemerDistro launcher was installed, but WSL setup for DwemerAI4Skyrim3 did not finish.' + #13#10 + #13#10 +
-    GetWslImportFailureDetails() + #13#10 + #13#10 +
-    'The launcher files were kept. No Desktop shortcut was created.' + #13#10 +
-    'Check the log, then start the installed launcher to retry or run this installer again.';
-end;
-
-procedure CurPageChanged(CurPageID: Integer);
-begin
-  if CurPageID = WslSetupPage.ID then begin
-    WslLocationLabel.Caption :=
-      'WSL import location:' + #13#10 +
-      ExpandConstant('{app}\WSL\DwemerAI4Skyrim3');
-  end;
-
-  if CreateDesktopShortcutCheckBox <> nil then begin
-    CreateDesktopShortcutCheckBox.Visible := (CurPageID = wpFinished) and not WslImportFailed;
-  end;
-
-  if (CurPageID = wpFinished) and WslImportFailed then begin
-    ApplyWslImportFailureToFinishedPage();
-  end;
-end;
-
-procedure CreateDesktopShortcut();
-begin
-  CreateShellLink(
-    ExpandConstant('{commondesktop}\DwemerDistro.lnk'),
-    'Launch DwemerDistro',
-    ExpandConstant('{app}\{#LauncherExeName}'),
-    '',
-    ExpandConstant('{app}'),
-    ExpandConstant('{app}\{#LauncherExeName}'),
-    0,
-    SW_SHOWNORMAL
-  );
-end;
-
-function NextButtonClick(CurPageID: Integer): Boolean;
-begin
-  Result := True;
-  if CurPageID = WslSetupPage.ID then begin
-    if not InstallWslCheckBox.Checked then begin
-      Result :=
-        MsgBox(
-          'This will install only the DwemerDistro launcher and uninstall support. It will not extract the Distro folder, enable WSL features, or import DwemerAI4Skyrim3.' + #13#10 + #13#10 +
-          'Continue with launcher-only install?',
-          mbConfirmation,
-          MB_YESNO
-        ) = IDYES;
-    end else if (PrepareWslCheckBox <> nil) and not PrepareWslCheckBox.Checked then begin
-      Result :=
-        MsgBox(
-          'Automatic WSL preparation is disabled. Continue only if WSL2 is already installed and ready on this PC.' + #13#10 + #13#10 +
-          'Continue without automatic WSL preparation?',
-          mbConfirmation,
-          MB_YESNO
-        ) = IDYES;
-    end;
-  end;
-
-  if (CurPageID = wpFinished) and
-     not WslImportFailed and
-     (CreateDesktopShortcutCheckBox <> nil) and
-     CreateDesktopShortcutCheckBox.Checked then begin
-    try
-      CreateDesktopShortcut();
-    except
-      MsgBox(
-        'The desktop shortcut could not be created automatically.' + #13#10 + #13#10 +
-        'You can launch DwemerDistro from:' + #13#10 +
-        ExpandConstant('{app}\{#LauncherExeName}'),
-        mbError,
-        MB_OK
-      );
-    end;
+  Result := ModeFull;
+  if (AdvancedCheckBox <> nil) and AdvancedCheckBox.Checked then begin
+    if LauncherOnlyRadio.Checked then
+      Result := ModeLauncherOnly
+    else if ManualWslRadio.Checked then
+      Result := ModeFullManualWsl;
   end;
 end;
 
 function ShouldInstallWsl(): Boolean;
 begin
-  Result := True;
-  if InstallWslCheckBox <> nil then begin
-    Result := InstallWslCheckBox.Checked;
-  end;
+  Result := GetSetupMode() <> ModeLauncherOnly;
 end;
 
 function ShouldPrepareWsl(): Boolean;
 begin
-  Result := ShouldInstallWsl();
-  if Result and (PrepareWslCheckBox <> nil) then begin
-    Result := PrepareWslCheckBox.Checked;
+  Result := GetSetupMode() = ModeFull;
+end;
+
+function GetInstallLogPath(): String;
+begin
+  Result := ExpandConstant('{app}\Logs\install.log');
+end;
+
+function GetStagePath(): String;
+begin
+  Result := ExpandConstant('{app}\Logs\install-stage.txt');
+end;
+
+function GetInstallDrive(): String;
+begin
+  Result := ExtractFileDrive(WizardDirValue);
+end;
+
+{ Sizes are shown in binary GB, matching File Explorer. }
+function FormatGB(Bytes: Int64): String;
+var
+  Tenths: Int64;
+begin
+  Tenths := (Bytes * 10) div 1073741824;
+  Result := IntToStr(Tenths div 10) + '.' + IntToStr(Tenths mod 10) + ' GB';
+end;
+
+function GetRequiredGB(Mode: Integer): Integer;
+begin
+  if Mode = ModeLauncherOnly then
+    Result := LauncherOnlyRequiredGB
+  else
+    Result := FullInstallRequiredGB;
+end;
+
+function GetRequiredBytes(Mode: Integer): Int64;
+begin
+  Result := GetRequiredGB(Mode);
+  Result := Result * 1073741824;
+end;
+
+function GetFreeBytes(var FreeBytes: Int64): Boolean;
+var
+  Drive: String;
+  TotalBytes: Int64;
+begin
+  Drive := GetInstallDrive();
+  Result := (Drive <> '') and GetSpaceOnDisk64(AddBackslash(Drive), FreeBytes, TotalBytes);
+end;
+
+function HasEnoughSpace(Mode: Integer): Boolean;
+var
+  FreeBytes: Int64;
+begin
+  { If free space cannot be read, Inno's own folder validation still applies. }
+  Result := (not GetFreeBytes(FreeBytes)) or (FreeBytes >= GetRequiredBytes(Mode));
+end;
+
+function GetSpaceText(Mode: Integer): String;
+var
+  Drive: String;
+  FreeBytes: Int64;
+begin
+  Drive := GetInstallDrive();
+  Result := 'Space needed on ' + Drive + ' ' + IntToStr(GetRequiredGB(Mode)) + ' GB';
+  if Mode = ModeLauncherOnly then
+    Result := Result + ' (launcher only)'
+  else
+    Result := Result + ' (about 5 GB of setup files plus the WSL disk)';
+
+  if GetFreeBytes(FreeBytes) then
+    Result := Result + #13#10 + 'Space available on ' + Drive + ' ' + FormatGB(FreeBytes)
+  else
+    Result := Result + #13#10 + 'Space available on ' + Drive + ' could not be checked';
+
+  if Mode <> ModeLauncherOnly then
+    Result := Result + #13#10 + 'The 4.7 GB WSL image file is deleted after a successful import.';
+
+  if not HasEnoughSpace(Mode) then
+    Result := Result + #13#10 + 'Not enough space. Choose another drive or free up space.';
+end;
+
+procedure ShowSpaceText(ALabel: TNewStaticText; Mode: Integer);
+begin
+  { Hidden while resizing so the grown label repaints in full. }
+  ALabel.Visible := False;
+  ALabel.Caption := GetSpaceText(Mode);
+  if HasEnoughSpace(Mode) then
+    ALabel.Font.Color := WizardForm.SelectDirLabel.Font.Color
+  else
+    ALabel.Font.Color := $0000B0;
+  WizardForm.AdjustLabelHeight(ALabel);
+  ALabel.Visible := True;
+end;
+
+procedure UpdateSpaceLabels();
+begin
+  if SpaceLabel <> nil then begin
+    ShowSpaceText(SpaceLabel, ModeFull);
+    AdvancedCheckBox.Top := SpaceLabel.Top + SpaceLabel.Height + ScaleY(14);
+  end;
+  if AdvancedSpaceLabel <> nil then
+    ShowSpaceText(AdvancedSpaceLabel, GetSetupMode());
+end;
+
+procedure DirEditChange(Sender: TObject);
+begin
+  if PrevDirEditChange <> nil then
+    PrevDirEditChange(Sender);
+  UpdateSpaceLabels();
+end;
+
+procedure AdvancedRadioClick(Sender: TObject);
+begin
+  UpdateSpaceLabels();
+end;
+
+function ConfirmEnoughSpace(Mode: Integer): Boolean;
+var
+  FreeBytes: Int64;
+  Drive: String;
+begin
+  Result := HasEnoughSpace(Mode);
+  if Result then
+    exit;
+
+  Drive := GetInstallDrive();
+  GetFreeBytes(FreeBytes);
+  Log('Not enough free space on ' + Drive + ': ' + IntToStr(FreeBytes) + ' bytes free, ' +
+    IntToStr(GetRequiredBytes(Mode)) + ' bytes required.');
+  if not WizardSilent then
+    MsgBox(
+      'There is not enough free space on drive ' + Drive + #13#10 + #13#10 +
+      'Needed: ' + IntToStr(GetRequiredGB(Mode)) + ' GB' + #13#10 +
+      'Available: ' + FormatGB(FreeBytes) + #13#10 + #13#10 +
+      'Choose a folder on another drive or free up space, then click Next again.',
+      mbError,
+      MB_OK
+    );
+end;
+
+procedure OpenInstallLog(Sender: TObject);
+var
+  LogPath: String;
+  ErrorCode: Integer;
+begin
+  LogPath := GetInstallLogPath();
+  if not FileExists(LogPath) then begin
+    MsgBox('The log file was not found:' + #13#10 + LogPath, mbInformation, MB_OK);
+    exit;
+  end;
+  if not ShellExecAsOriginalUser('open', ExpandConstant('{win}\notepad.exe'), AddQuotes(LogPath), '',
+    SW_SHOWNORMAL, ewNoWait, ErrorCode) then
+    MsgBox('The log could not be opened. It is saved at:' + #13#10 + LogPath, mbInformation, MB_OK);
+end;
+
+function CreateOpenLogButton(AParent: TWinControl): TNewButton;
+begin
+  Result := TNewButton.Create(WizardForm);
+  Result.Parent := AParent;
+  Result.Caption := '&Open log';
+  Result.Width := WizardForm.NextButton.Width;
+  Result.Height := WizardForm.NextButton.Height;
+  Result.OnClick := @OpenInstallLog;
+  Result.Visible := False;
+end;
+
+function CreateWrappedLabel(AParent: TWinControl; ALeft, ATop, AWidth: Integer; const ACaption: String): TNewStaticText;
+begin
+  Result := TNewStaticText.Create(WizardForm);
+  Result.Parent := AParent;
+  Result.AutoSize := False;
+  Result.WordWrap := True;
+  Result.Left := ALeft;
+  Result.Top := ATop;
+  Result.Width := AWidth;
+  Result.Caption := ACaption;
+  WizardForm.AdjustLabelHeight(Result);
+end;
+
+function CreateAdvancedRadio(ATop: Integer; const ACaption, ADescription: String; var NextTop: Integer): TNewRadioButton;
+var
+  Description: TNewStaticText;
+begin
+  Result := TNewRadioButton.Create(AdvancedPage);
+  Result.Parent := AdvancedPage.Surface;
+  Result.Left := 0;
+  Result.Top := ATop;
+  Result.Width := AdvancedPage.SurfaceWidth;
+  Result.Height := ScaleY(20);
+  Result.Caption := ACaption;
+  Result.OnClick := @AdvancedRadioClick;
+
+  Description := CreateWrappedLabel(AdvancedPage.Surface, ScaleX(18), ATop + Result.Height + ScaleY(2),
+    AdvancedPage.SurfaceWidth - ScaleX(18), ADescription);
+  NextTop := Description.Top + Description.Height + ScaleY(12);
+end;
+
+procedure InitializeWizard();
+var
+  NextTop: Integer;
+begin
+  { Folder page: space line and the Advanced options switch. }
+  WizardForm.DiskSpaceLabel.Visible := False;
+  SpaceLabel := CreateWrappedLabel(WizardForm.SelectDirPage, WizardForm.SelectDirBrowseLabel.Left,
+    WizardForm.DirEdit.Top + WizardForm.DirEdit.Height + ScaleY(16),
+    WizardForm.SelectDirPage.ClientWidth - WizardForm.SelectDirBrowseLabel.Left, '');
+
+  AdvancedCheckBox := TNewCheckBox.Create(WizardForm);
+  AdvancedCheckBox.Parent := WizardForm.SelectDirPage;
+  AdvancedCheckBox.Left := SpaceLabel.Left;
+  AdvancedCheckBox.Width := SpaceLabel.Width;
+  AdvancedCheckBox.Height := ScaleY(20);
+  AdvancedCheckBox.Caption := 'Show &advanced options';
+  AdvancedCheckBox.Checked := False;
+
+  PrevDirEditChange := WizardForm.DirEdit.OnChange;
+  WizardForm.DirEdit.OnChange := @DirEditChange;
+
+  AdvancedPage :=
+    CreateCustomPage(
+      wpSelectDir,
+      'Advanced options',
+      'Most people should keep Full install.'
+    );
+
+  NextTop := 0;
+  FullRadio := CreateAdvancedRadio(NextTop, '&Full install (recommended)',
+    'Installs the launcher and the DwemerDistro WSL server. Turns on the Windows features that WSL needs.',
+    NextTop);
+  ManualWslRadio := CreateAdvancedRadio(NextTop, 'Full install, I prepare &WSL myself',
+    'Does not change Windows features. Choose this only if WSL 2 already works on this PC.',
+    NextTop);
+  LauncherOnlyRadio := CreateAdvancedRadio(NextTop, '&Launcher only',
+    'Installs only the DwemerDistro launcher. WSL is not set up. Run this installer again later for a full install.',
+    NextTop);
+  FullRadio.Checked := True;
+
+  AdvancedSpaceLabel := CreateWrappedLabel(AdvancedPage.Surface, 0, NextTop + ScaleY(4),
+    AdvancedPage.SurfaceWidth, '');
+
+  PrereqPage :=
+    CreateOutputMarqueeProgressPage(
+      'Preparing Windows',
+      'DwemerDistro is turning on the Windows features that WSL needs.'
+    );
+
+  PreparingOpenLogButton := CreateOpenLogButton(WizardForm.PreparingPage);
+
+  { Finished page controls; positioned in CurPageChanged once the final text is known. }
+  StartLauncherCheckBox := TNewCheckBox.Create(WizardForm);
+  StartLauncherCheckBox.Parent := WizardForm.FinishedPage;
+  StartLauncherCheckBox.Caption := '&Start DwemerDistro';
+  StartLauncherCheckBox.Checked := True;
+  StartLauncherCheckBox.Visible := False;
+
+  CreateDesktopShortcutCheckBox := TNewCheckBox.Create(WizardForm);
+  CreateDesktopShortcutCheckBox.Parent := WizardForm.FinishedPage;
+  CreateDesktopShortcutCheckBox.Caption := 'Create a &desktop shortcut';
+  CreateDesktopShortcutCheckBox.Checked := True;
+  CreateDesktopShortcutCheckBox.Visible := False;
+
+  FinishedOpenLogButton := CreateOpenLogButton(WizardForm.FinishedPage);
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := (PageID = AdvancedPage.ID) and not AdvancedCheckBox.Checked;
+end;
+
+function FormatElapsed(): String;
+var
+  Seconds: LongWord;
+begin
+  Seconds := (GetTickCount() - ProgressStartTick) div 1000;
+  Result := IntToStr(Seconds div 60) + ' min ' + IntToStr(Seconds mod 60) + ' s';
+end;
+
+function GetImportStageText(): String;
+var
+  Stage: AnsiString;
+begin
+  Result := 'Setting up the DwemerDistro WSL server...';
+  if not LoadStringFromFile(GetStagePath(), Stage) then
+    exit;
+  Stage := Trim(Stage);
+  if Stage = 'check' then
+    Result := 'Checking for an existing DwemerDistro WSL server...'
+  else if Stage = 'update' then
+    Result := 'Updating WSL...'
+  else if Stage = 'import' then
+    Result := 'Importing the DwemerDistro WSL server. This can take several minutes...'
+  else if Stage = 'verify' then
+    Result := 'Checking the imported DwemerDistro WSL server...'
+  else if Stage = 'cleanup' then
+    Result := 'Deleting the temporary WSL image file...';
+end;
+
+{ Runs from the message loop while Exec waits, so the window keeps showing live status. }
+procedure ProgressTimerProc(Arg1, Arg2, Arg3, Arg4: LongWord);
+var
+  Elapsed: String;
+begin
+  if InProgressTimer then
+    exit;
+  InProgressTimer := True;
+  try
+    try
+      Elapsed := 'Elapsed: ' + FormatElapsed() + '. Keep this window open.';
+      if ProgressStage = StagePrereq then begin
+        PrereqPage.SetText('Turning on WSL. This can take several minutes and may download Windows components.', Elapsed);
+        PrereqPage.Animate;
+      end else if ProgressStage = StageImport then begin
+        WizardForm.StatusLabel.Caption := GetImportStageText();
+        WizardForm.FilenameLabel.Caption := Elapsed;
+      end;
+    except
+      Log('Progress update failed: ' + GetExceptionMessage);
+    end;
+  finally
+    InProgressTimer := False;
   end;
 end;
 
-function ShouldDeleteDistroFolderAfterImport(): Boolean;
+procedure StartProgressTimer(Stage: Integer);
 begin
-  Result := False;
-  if DeleteDistroFolderCheckBox <> nil then begin
-    Result := DeleteDistroFolderCheckBox.Checked;
-  end;
+  ProgressStage := Stage;
+  ProgressStartTick := GetTickCount();
+  ProgressTimerProc(0, 0, 0, 0);
+  ProgressTimerID := SetTimer(0, 0, 500, CreateCallback(@ProgressTimerProc));
 end;
 
-function GetCleanupDistroFlag(Param: String): String;
+procedure StopProgressTimer();
 begin
-  if ShouldInstallWsl() and ShouldDeleteDistroFolderAfterImport() then begin
-    Result := '1';
-  end else begin
-    Result := '0';
-  end;
+  if ProgressTimerID <> 0 then
+    KillTimer(0, ProgressTimerID);
+  ProgressTimerID := 0;
+  ProgressStage := StageNone;
 end;
 
 function RunWslPrerequisiteHelper(): Integer;
@@ -339,85 +517,184 @@ begin
   Params := 'prepare-wsl "' + ExpandConstant('{app}') + '"';
   Log('Running WSL prerequisite helper: ' + PrereqPath + ' ' + Params);
 
-  if not Exec(PrereqPath, Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then begin
-    Log('Failed to start WSL prerequisite helper. System error: ' + IntToStr(ResultCode));
-    Result := -1;
-    exit;
+  PrereqPage.Show;
+  StartProgressTimer(StagePrereq);
+  try
+    if not Exec(PrereqPath, Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then begin
+      Log('Failed to start WSL prerequisite helper. System error: ' + IntToStr(ResultCode));
+      Result := -1;
+      exit;
+    end;
+  finally
+    StopProgressTimer();
+    PrereqPage.Hide;
   end;
 
   Log('WSL prerequisite helper exit code: ' + IntToStr(ResultCode));
   Result := ResultCode;
 end;
 
-function PrepareToInstall(var NeedsRestart: Boolean): String;
-var
-  PrereqExitCode: Integer;
+function GetModeText(Mode: Integer): String;
 begin
-  Result := '';
-  if not ShouldPrepareWsl() then begin
-    exit;
+  if Mode = ModeLauncherOnly then
+    Result := 'Launcher only (WSL is not set up)'
+  else if Mode = ModeFullManualWsl then
+    Result := 'Full install (WSL already prepared, Windows features not changed)'
+  else
+    Result := 'Full install (launcher and DwemerDistro WSL server)';
+end;
+
+function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo,
+  MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
+var
+  Mode: Integer;
+  FreeBytes: Int64;
+  SpaceLine: String;
+begin
+  Mode := GetSetupMode();
+  SpaceLine := 'Needs ' + IntToStr(GetRequiredGB(Mode)) + ' GB';
+  if GetFreeBytes(FreeBytes) then
+    SpaceLine := SpaceLine + ', ' + FormatGB(FreeBytes) + ' available';
+
+  Result := 'Install folder:' + NewLine + Space + WizardDirValue + NewLine;
+  if Mode <> ModeLauncherOnly then
+    Result := Result + Space + 'WSL disk: ' + AddBackslash(WizardDirValue) + 'WSL\DwemerAI4Skyrim3' + NewLine;
+
+  Result := Result + NewLine + 'Setup type:' + NewLine + Space + GetModeText(Mode) + NewLine;
+  if Mode <> ModeLauncherOnly then
+    Result := Result + Space + 'The WSL image file is deleted after a verified import. Tools and logs stay.' + NewLine;
+  if Mode = ModeFull then
+    Result := Result + Space + 'Windows may ask to restart once. If so, run this installer again.' + NewLine;
+
+  Result := Result + NewLine + 'Disk space on ' + GetInstallDrive() + NewLine + Space + SpaceLine;
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  ErrorCode: Integer;
+begin
+  Result := True;
+
+  if (CurPageID = wpSelectDir) and not AdvancedCheckBox.Checked then
+    Result := ConfirmEnoughSpace(ModeFull);
+
+  if CurPageID = AdvancedPage.ID then
+    Result := ConfirmEnoughSpace(GetSetupMode());
+
+  { Reset on every Install click so a failed earlier attempt cannot block a different mode. }
+  if CurPageID = wpReady then begin
+    PrereqRan := False;
+    PrereqExitCode := 0;
+    if ShouldPrepareWsl() then begin
+      PrereqExitCode := RunWslPrerequisiteHelper();
+      PrereqRan := True;
+    end;
   end;
 
-  PrereqExitCode := RunWslPrerequisiteHelper();
-  if PrereqExitCode = 0 then begin
-    exit;
+  if (CurPageID = wpFinished) and not WslImportFailed then begin
+    if CreateDesktopShortcutCheckBox.Checked then begin
+      try
+        CreateShellLink(
+          ExpandConstant('{commondesktop}\DwemerDistro.lnk'),
+          'Launch DwemerDistro',
+          ExpandConstant('{app}\{#LauncherExeName}'),
+          '',
+          ExpandConstant('{app}'),
+          ExpandConstant('{app}\{#LauncherExeName}'),
+          0,
+          SW_SHOWNORMAL
+        );
+      except
+        Log('Desktop shortcut failed: ' + GetExceptionMessage);
+        if not WizardSilent then
+          MsgBox(
+            'The desktop shortcut could not be created.' + #13#10 + #13#10 +
+            'You can start DwemerDistro from the Start menu or from:' + #13#10 +
+            ExpandConstant('{app}\{#LauncherExeName}'),
+            mbError,
+            MB_OK
+          );
+      end;
+    end;
+
+    { Started as the original user so WSL commands see the same registrations. }
+    if StartLauncherCheckBox.Checked and not WizardSilent then begin
+      if not ExecAsOriginalUser(ExpandConstant('{app}\{#LauncherExeName}'), '', ExpandConstant('{app}'),
+        SW_SHOWNORMAL, ewNoWait, ErrorCode) then
+        Log('Could not start DwemerDistro. System error: ' + IntToStr(ErrorCode));
+    end;
   end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  PreparingOpenLogButton.Visible := False;
+  if not ShouldPrepareWsl() or not PrereqRan or (PrereqExitCode = 0) then
+    exit;
 
   if PrereqExitCode = 10 then begin
     NeedsRestart := True;
-    Result :=
-      'DwemerDistro prepared WSL, but Windows must restart before the DwemerAI4Skyrim3 distro can be imported.' + #13#10 + #13#10 +
-      'Restart Windows, then run this installer again.';
+    Result := 'Windows must restart to finish turning on WSL. DwemerDistro has not been installed yet.';
     exit;
   end;
 
-  if PrereqExitCode = 21 then begin
+  if PrereqExitCode = 21 then
     Result :=
-      'DwemerDistro requires a supported 64-bit Windows version with WSL2 support.' + #13#10 + #13#10 +
-      'Install current Windows updates, then run this installer again.';
-    exit;
-  end;
-
-  if PrereqExitCode = 22 then begin
+      'This version of Windows cannot run WSL 2.' + #13#10 + #13#10 +
+      'Install the latest Windows updates, then run this installer again.'
+  else if PrereqExitCode = 22 then
     Result :=
-      'DwemerDistro could not prepare WSL because virtualization appears to be unavailable or disabled.' + #13#10 + #13#10 +
-      'Enable Intel VT-x or AMD-V/SVM in BIOS/UEFI, then run this installer again.';
-    exit;
-  end;
+      'Virtualization is turned off on this PC, so WSL cannot run.' + #13#10 + #13#10 +
+      'Turn on Intel VT-x or AMD SVM in the BIOS/UEFI settings, then run this installer again.'
+  else
+    Result :=
+      'The Windows features that WSL needs could not be turned on (code ' + IntToStr(PrereqExitCode) + ').' + #13#10 + #13#10 +
+      'Click Open log for details, then run this installer again.';
 
-  Result :=
-    'DwemerDistro could not prepare WSL automatically.' + #13#10 + #13#10 +
-    'Check ' + ExpandConstant('{app}\Logs\install.log') + ' for details, then run this installer again.';
+  Result := Result + #13#10 + #13#10 + 'Log: ' + GetInstallLogPath();
+  PreparingOpenLogButton.Left := WizardForm.PreparingLabel.Left;
+  PreparingOpenLogButton.Top := WizardForm.PreparingPage.ClientHeight - PreparingOpenLogButton.Height - ScaleY(4);
+  PreparingOpenLogButton.Visible := True;
+end;
+
+function GetSkipWslUpdateFlag(): String;
+begin
+  { The prerequisite helper already ran wsl --update when it succeeded. }
+  if PrereqRan and (PrereqExitCode = 0) then
+    Result := '1'
+  else
+    Result := '0';
 end;
 
 function RunWslInstallActions(): Boolean;
 var
   ActionsPath: String;
   Params: String;
-  ShowCmd: Integer;
   ResultCode: Integer;
 begin
   ActionsPath := ExpandConstant('{app}\Installer\DwemerDistroActions.bat');
   Params :=
-    'install "' + ExpandConstant('{app}') + '" "DwemerAI4Skyrim3" "1" "' +
-    GetCleanupDistroFlag('') + '"';
-
-  if WizardSilent then begin
-    ShowCmd := SW_HIDE;
-  end else begin
-    ShowCmd := SW_SHOWNORMAL;
-  end;
+    'install "' + ExpandConstant('{app}') + '" "DwemerAI4Skyrim3" "1" "1" "' +
+    GetSkipWslUpdateFlag() + '"';
 
   Log('Running WSL install actions: ' + ActionsPath + ' ' + Params);
+  DeleteFile(GetStagePath());
 
   { ExecAsOriginalUser keeps the imported distro registered to the original user. }
-  if not ExecAsOriginalUser(ActionsPath, Params, ExpandConstant('{app}'), ShowCmd,
-    ewWaitUntilTerminated, ResultCode) then begin
-    WslImportStartFailed := True;
-    WslImportExitCode := ResultCode;
-    Log('Failed to start WSL install actions. System error: ' + IntToStr(ResultCode));
-    Result := False;
-    exit;
+  StartProgressTimer(StageImport);
+  try
+    if not ExecAsOriginalUser(ActionsPath, Params, ExpandConstant('{app}'), SW_HIDE,
+      ewWaitUntilTerminated, ResultCode) then begin
+      WslImportStartFailed := True;
+      WslImportExitCode := ResultCode;
+      Log('Failed to start WSL install actions. System error: ' + IntToStr(ResultCode));
+      Result := False;
+      exit;
+    end;
+  finally
+    StopProgressTimer();
+    DeleteFile(GetStagePath());
   end;
 
   WslImportExitCode := ResultCode;
@@ -425,56 +702,109 @@ begin
   Result := (ResultCode = 0);
 end;
 
-{ Runs after the files are installed, so the launcher stays in place for a retry. }
+{ Runs after the files are installed, so the launcher stays in place for a rerun. }
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   ImportSucceeded: Boolean;
 begin
-  if CurStep <> ssPostInstall then begin
+  if (CurStep <> ssPostInstall) or not ShouldInstallWsl() then
     exit;
-  end;
 
-  if not ShouldInstallWsl() then begin
-    exit;
-  end;
-
-  WizardForm.StatusLabel.Caption := 'Configuring DwemerDistro WSL image...';
+  WizardForm.StatusLabel.Caption := 'Setting up the DwemerDistro WSL server...';
   WizardForm.FilenameLabel.Caption := '';
-
+  WizardForm.ProgressGauge.Style := npbstMarquee;
   try
-    ImportSucceeded := RunWslInstallActions();
-  except
-    ImportSucceeded := False;
-    WslImportStartFailed := True;
-    WslImportExitCode := -1;
-    Log('Unexpected error while running WSL install actions: ' + GetExceptionMessage);
+    try
+      ImportSucceeded := RunWslInstallActions();
+    except
+      ImportSucceeded := False;
+      WslImportStartFailed := True;
+      WslImportExitCode := -1;
+      Log('Unexpected error while running WSL install actions: ' + GetExceptionMessage);
+    end;
+  finally
+    WizardForm.ProgressGauge.Style := npbstNormal;
   end;
 
-  if ImportSucceeded then begin
-    exit;
+  WslImportFailed := not ImportSucceeded;
+end;
+
+function GetWslImportFailureText(): String;
+begin
+  if WslImportStartFailed then
+    Result := 'The WSL setup step could not be started.'
+  else if WslImportExitCode = 3 then
+    Result := 'The WSL image file is missing from the install folder.'
+  else
+    Result :=
+      'WSL could not import it. Check free space on ' + GetInstallDrive() +
+      ' and restart Windows if WSL was just turned on.';
+
+  Result :=
+    'The launcher was installed, but the DwemerDistro WSL server was not set up.' + #13#10 + #13#10 +
+    Result + #13#10 + #13#10 +
+    'Run this installer again to retry. Existing files and WSL data are kept.' + #13#10 + #13#10 +
+    'Code ' + IntToStr(WslImportExitCode) + '. Log: ' + GetInstallLogPath();
+end;
+
+procedure LayoutFinishedPage();
+var
+  NextTop: Integer;
+begin
+  WizardForm.FinishedLabel.AutoSize := False;
+  WizardForm.FinishedLabel.WordWrap := True;
+
+  if WslImportFailed then
+    WizardForm.FinishedHeadingLabel.Caption := 'DwemerDistro setup did not finish'
+  else
+    WizardForm.FinishedHeadingLabel.Caption := 'DwemerDistro is installed';
+  WizardForm.FinishedLabel.Top :=
+    WizardForm.FinishedLabel.Top + WizardForm.AdjustLabelHeight(WizardForm.FinishedHeadingLabel);
+
+  if WslImportFailed then
+    WizardForm.FinishedLabel.Caption := GetWslImportFailureText()
+  else begin
+    if ShouldInstallWsl() then
+      WizardForm.FinishedLabel.Caption := 'The DwemerDistro launcher and WSL server are ready.'
+    else
+      WizardForm.FinishedLabel.Caption :=
+        'The DwemerDistro launcher is installed. WSL was not set up. ' +
+        'Run this installer again and choose Full install to add it.';
+    WizardForm.FinishedLabel.Caption := WizardForm.FinishedLabel.Caption + #13#10 + #13#10 + 'Click Finish to exit.';
   end;
+  WizardForm.AdjustLabelHeight(WizardForm.FinishedLabel);
 
-  WslImportFailed := True;
+  NextTop := WizardForm.FinishedLabel.Top + WizardForm.FinishedLabel.Height + ScaleY(16);
+  FinishedOpenLogButton.Visible := WslImportFailed;
+  StartLauncherCheckBox.Visible := not WslImportFailed;
+  CreateDesktopShortcutCheckBox.Visible := not WslImportFailed;
 
-  if CreateDesktopShortcutCheckBox <> nil then begin
+  if WslImportFailed then begin
+    FinishedOpenLogButton.Left := WizardForm.FinishedLabel.Left;
+    FinishedOpenLogButton.Top := NextTop;
+    StartLauncherCheckBox.Checked := False;
     CreateDesktopShortcutCheckBox.Checked := False;
-    CreateDesktopShortcutCheckBox.Visible := False;
-  end;
-
-  ApplyWslImportFailureToFinishedPage();
-
-  if WizardSilent then begin
     exit;
   end;
 
-  MsgBox(
-    'DwemerDistro could not finish WSL setup for DwemerAI4Skyrim3.' + #13#10 + #13#10 +
-    GetWslImportFailureDetails() + #13#10 + #13#10 +
-    'The launcher files were kept. Check the log, then retry from the installed launcher or run setup again:' + #13#10 +
-    ExpandConstant('{app}\{#LauncherExeName}'),
-    mbError,
-    MB_OK
-  );
+  StartLauncherCheckBox.Left := WizardForm.FinishedLabel.Left;
+  StartLauncherCheckBox.Top := NextTop;
+  StartLauncherCheckBox.Width := WizardForm.FinishedLabel.Width;
+  StartLauncherCheckBox.Height := ScaleY(20);
+
+  CreateDesktopShortcutCheckBox.Left := WizardForm.FinishedLabel.Left;
+  CreateDesktopShortcutCheckBox.Top := NextTop + ScaleY(26);
+  CreateDesktopShortcutCheckBox.Width := WizardForm.FinishedLabel.Width;
+  CreateDesktopShortcutCheckBox.Height := ScaleY(20);
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if (CurPageID = wpSelectDir) or (CurPageID = AdvancedPage.ID) then
+    UpdateSpaceLabels();
+
+  if CurPageID = wpFinished then
+    LayoutFinishedPage();
 end;
 
 function GetCustomSetupExitCode(): Integer;

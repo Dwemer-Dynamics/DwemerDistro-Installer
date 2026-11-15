@@ -15,6 +15,7 @@ set "INSTALL_ROOT=%~f2"
 set "DISTRO_NAME=%~3"
 set "INSTALL_WSL=%~4"
 set "CLEANUP_DISTRO=%~5"
+set "SKIP_WSL_UPDATE=%~6"
 if /I not "%DISTRO_NAME%"=="DwemerAI4Skyrim3" exit /b 1
 call :init_log "%INSTALL_ROOT%"
 call :log "Starting DwemerDistro install actions."
@@ -29,10 +30,8 @@ if /I not "%INSTALL_WSL%"=="1" (
 call :import_distro
 if errorlevel 1 exit /b %errorlevel%
 
-if /I "%CLEANUP_DISTRO%"=="1" (
-    call :cleanup_distro
-    if errorlevel 1 exit /b !ERRORLEVEL!
-)
+rem Cleanup is best effort: a kept tar never fails an otherwise verified install.
+if /I "%CLEANUP_DISTRO%"=="1" call :cleanup_tar
 
 call :log "Install actions complete."
 exit /b 0
@@ -85,6 +84,7 @@ set "TAR_PATH=%DISTRO_DIR%\%DISTRO_NAME%.tar"
 set "WSL_ROOT=%INSTALL_ROOT%\WSL"
 set "DISTRO_ROOT=%WSL_ROOT%\%DISTRO_NAME%"
 
+call :stage check
 call :test_distro_exists "%DISTRO_NAME%"
 if errorlevel 1 exit /b %ERRORLEVEL%
 if "!DISTRO_EXISTS!"=="1" (
@@ -99,7 +99,13 @@ if not exist "%TAR_PATH%" (
 
 if not exist "%WSL_ROOT%" mkdir "%WSL_ROOT%" >nul 2>&1
 if not exist "%DISTRO_ROOT%" mkdir "%DISTRO_ROOT%" >nul 2>&1
-call :run_wsl_update
+if /I "%SKIP_WSL_UPDATE%"=="1" (
+    call :log "Skipping wsl --update because WSL preparation already ran it."
+) else (
+    call :stage update
+    call :run_wsl_update
+)
+call :stage import
 call :log "Importing %DISTRO_NAME% from %TAR_PATH%."
 call :run_and_log wsl.exe --import "%DISTRO_NAME%" "%DISTRO_ROOT%" "%TAR_PATH%" --version 2
 if errorlevel 1 (
@@ -108,6 +114,7 @@ if errorlevel 1 (
     exit /b %ERRORLEVEL%
 )
 
+call :stage verify
 call :test_distro_exists "%DISTRO_NAME%"
 if errorlevel 1 exit /b %ERRORLEVEL%
 if not "!DISTRO_EXISTS!"=="1" (
@@ -117,24 +124,26 @@ if not "!DISTRO_EXISTS!"=="1" (
 call :log "%DISTRO_NAME% imported successfully."
 exit /b 0
 
-:cleanup_distro
-set "DISTRO_DIR=%INSTALL_ROOT%\Distro"
+rem Deletes only the imported tar. Tools, Misc and the rest of Distro are kept.
+:cleanup_tar
+set "TAR_PATH=%INSTALL_ROOT%\Distro\%DISTRO_NAME%.tar"
+call :stage cleanup
 call :test_distro_exists "%DISTRO_NAME%"
-if errorlevel 1 exit /b %ERRORLEVEL%
-if not "!DISTRO_EXISTS!"=="1" exit /b 0
-if not exist "%DISTRO_DIR%" exit /b 0
-if /I not "%DISTRO_DIR%"=="%INSTALL_ROOT%\Distro" (
-    call :log "ERROR: Refusing to remove unexpected Distro path: %DISTRO_DIR%"
-    exit /b 1
-)
-
-rmdir /s /q "%DISTRO_DIR%"
 if errorlevel 1 (
-    call :log "WARNING: Could not remove Distro folder: %DISTRO_DIR%"
-    exit /b 1
+    call :log "WARNING: Could not re-verify %DISTRO_NAME%. Kept %TAR_PATH%."
+    exit /b 0
 )
-
-call :log "Deleted Distro folder after install: %DISTRO_DIR%"
+if not "!DISTRO_EXISTS!"=="1" (
+    call :log "WARNING: %DISTRO_NAME% is not registered. Kept %TAR_PATH%."
+    exit /b 0
+)
+if not exist "%TAR_PATH%" exit /b 0
+del /f /q "%TAR_PATH%" >nul 2>&1
+if exist "%TAR_PATH%" (
+    call :log "WARNING: Could not delete %TAR_PATH%."
+    exit /b 0
+)
+call :log "Deleted imported WSL image file: %TAR_PATH%"
 exit /b 0
 
 :ensure_features
@@ -201,6 +210,12 @@ set "INSTALL_ROOT=%~f1"
 set "LOG_DIR=%INSTALL_ROOT%\Logs"
 if not exist "%LOG_DIR%" mkdir "%LOG_DIR%" >nul 2>&1
 set "LOG_PATH=%LOG_DIR%\install.log"
+set "STAGE_PATH=%LOG_DIR%\install-stage.txt"
+exit /b 0
+
+rem The installer reads this one-word stage to show live status.
+:stage
+> "%STAGE_PATH%" echo %~1
 exit /b 0
 
 :log
