@@ -262,7 +262,7 @@ function Assert-AssistantPayload {
     }
     $required = @('ddistro_api', 'ddistro_agent', 'ddistro', 'ddistro_changes', 'ddistro_access',
         'ddistro_exec', 'ddistro_run', 'ddistro_keys', 'install_shared_keys', 'install_assistant_runtime') | ForEach-Object { '/usr/local/bin/' + $_ }
-    $required = @($required) + @($pinned.Keys) + @('/opt/dwemerdistro-keys/Config/Autoloader.php', '/opt/dwemerdistro-keys/Core/ApiKeyManager/ApiKeyManager.php', '/opt/dwemerdistro-keys/schema.sql', '/opt/dwemerdistro-keys/.bundle-sha256', '/usr/local/lib/dwemerdistro/keys.php', '/usr/local/lib/dwemerdistro/shared_keys.php')
+    $required = @($required) + @($pinned.Keys) + @('/opt/dwemerdistro-keys/Config/Autoloader.php', '/opt/dwemerdistro-keys/Config/DBManager/Schema/shared-pg17.json', '/opt/dwemerdistro-keys/Core/ApiKeyManager/ApiKeyManager.php', '/opt/dwemerdistro-keys/schema.sql', '/opt/dwemerdistro-keys/.bundle-sha256', '/usr/local/lib/dwemerdistro/keys.php', '/usr/local/lib/dwemerdistro/shared_keys.php')
     $extractRoot = Join-Path ([IO.Path]::GetTempPath()) ('DwemerDistro-AssistantProof-' + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $extractRoot | Out-Null
     try {
@@ -280,6 +280,10 @@ function Assert-AssistantPayload {
             }
             $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $extractRoot $path.TrimStart('/'))).Hash.ToLowerInvariant()
             if ($actual -ne $expected) { throw "Assistant runtime hash mismatch: $path" }
+        }
+        $sharedSchema = Get-Content -Raw -LiteralPath (Join-Path $extractRoot 'opt/dwemerdistro-keys/Config/DBManager/Schema/shared-pg17.json') | ConvertFrom-Json
+        if ($sharedSchema.scope -ne 'shared' -or $sharedSchema.postgres_major -ne 17) {
+            throw 'The bundled shared-key schema does not support PostgreSQL 17.'
         }
     }
     finally {
@@ -299,6 +303,13 @@ function Assert-EmptyDistroPayload {
     $manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json
     if ($manifest.schema_version -ne 1) {
         throw "Unsupported distro payload manifest schema: $($manifest.schema_version)"
+    }
+    $postgres = $manifest.PSObject.Properties['postgresql']
+    if ($null -eq $postgres -or $postgres.Value.major -ne 17 -or $postgres.Value.shared_keys_pg17 -ne $true) {
+        throw 'Rebuild the payload from a PostgreSQL 17 base with the compatible shared-key runtime.'
+    }
+    foreach ($tool in @('psql', 'pg_dump', 'pg_restore', 'pg_dumpall', 'pg_config')) {
+        if ($postgres.Value.clients.$tool -ne 17) { throw "Payload tool must match PostgreSQL 17: $tool" }
     }
     if ($manifest.validation.reign_runtime_manager_installed -ne $true -or
         $manifest.validation.default_database_utf8 -ne $true -or
@@ -325,7 +336,7 @@ function Assert-EmptyDistroPayload {
     if ($manifest.validation.portable_pgvector -ne $true -or
         $manifest.validation.pgvector_load_test_passed -ne $true -or
         $manifest.pgvector.cpu_target -ne "x86-64" -or
-        $manifest.pgvector.library -notmatch '^/usr/lib/postgresql/[0-9]+/lib/vector\.so$' -or
+        $manifest.pgvector.library -ne '/usr/lib/postgresql/17/lib/vector.so' -or
         $manifest.pgvector.sha256 -notmatch '^[0-9a-f]{64}$' -or
         $manifest.pgvector.sha256 -eq '2fa5a5778d11c3df5536c316792814eacde2847deaacc34daa48083f9fc10eae') {
         throw "Release installers require a prebuilt, load-tested portable pgvector extension."

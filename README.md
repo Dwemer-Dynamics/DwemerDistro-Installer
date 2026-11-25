@@ -1,5 +1,12 @@
 # DwemerDistro Installer
 
+Fresh payloads require a PostgreSQL 17 base image with one automatic cluster (`main` or
+`dwemer`) and no retained migration donor. Prepare the base separately; the payload builder
+does not migrate a user's database. Preparation verifies server and client major 17,
+pgvector for 17, and the compatible shared-key manifest. Installer builds reject older
+payload evidence. The PostgreSQL 17 shared-key bundle must be available before preparing
+a release image; see DwemerDistro-Core's API_KEYS.md for its reproducible bundle procedure.
+
 This folder contains the installer project for a single-file DwemerDistro setup exe.
 
 The installer is for the initial install path:

@@ -255,6 +255,7 @@ $registered = $false
 $succeeded = $false
 $serverStatus = $null
 $pgvector = $null
+$postgresql = $null
 $phpSecurity = $null
 $sourceHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $sourceTar).Hash.ToLowerInvariant()
 
@@ -281,8 +282,11 @@ chmod +x /home/dwemer/dwemerdistro/update.sh /home/dwemer/dwemerdistro/bin/*
 install -o root -g root -m 644 /home/dwemer/dwemerdistro/etc/php.ini /etc/php/8.2/apache2/php.ini
 install -o root -g root -m 644 /home/dwemer/dwemerdistro/etc/dwemerdistro-lmstudio.json /etc/dwemerdistro-lmstudio.json
 install -o root -g root -m 644 /home/dwemer/dwemerdistro/etc/cuda_config /etc/cuda_config
-# Use the isolated cluster before Core initializes the UTF-8 database default.
-sed -ri 's/^[#[:space:]]*port[[:space:]]*=.*/port = 55432/' /etc/postgresql/*/main/postgresql.conf
+# A redistributable image must already have one PG17 cluster, with no retained donor data.
+# Migration of a user's database belongs to Core maintenance, never to this image builder.
+pg_cluster=`$(pg_lsclusters --json | python3 -c 'import json,sys; c=json.load(sys.stdin); assert len(c)==1 and str(c[0]["version"])=="17" and c[0]["start"]=="auto", "Use a PostgreSQL 17 base image with one automatic cluster and no retained donor"; n=c[0]["cluster"]; assert n in ("main","dwemer"); print(n)')
+service postgresql stop
+pg_conftool 17 "`$pg_cluster" set port 55432
 PGPORT=55432 DDISTRO_POSTGRES_PORT=55432 DDISTRO_KEYS_IMAGE_BUILD=1 DDISTRO_KEYS_RUNTIME_BUNDLE='$keysBundleWslPath' /home/dwemer/dwemerdistro/update.sh
 # Dashboard is part of the base, not an optional game server. Pin its source so
 # this payload does not depend on a successful first-run network update.
@@ -304,7 +308,7 @@ if ! command -v nc >/dev/null 2>&1; then
 fi
 command -v nc >/dev/null 2>&1
 find /etc/postgresql -mindepth 3 -maxdepth 3 -type f -name postgresql.conf -print -quit | grep -q .
-sed -ri 's/^[#[:space:]]*port[[:space:]]*=.*/port = 55432/' /etc/postgresql/*/main/postgresql.conf
+pg_conftool 17 "`$pg_cluster" set port 55432
 /usr/local/bin/ensure_portable_pgvector
 DDISTRO_POSTGRES_PORT=55432 /usr/local/bin/ddistro_server uninstall herika --confirm PURGE-HERIKA
 DDISTRO_POSTGRES_PORT=55432 /usr/local/bin/ddistro_server uninstall stobe --confirm PURGE-STOBE
@@ -371,6 +375,24 @@ esac
 printf '{"library":"%s","sha256":"%s","cpu_target":"x86-64"}\n' "$library" "$hash"
 '@
     $pgvector = (($pgvectorJson -join "`n") | ConvertFrom-Json)
+
+    $postgresql = (Invoke-StagingBash -Command @'
+set -euo pipefail
+python3 - <<'PY'
+import json, pathlib, re, subprocess
+version = subprocess.check_output(['runuser','-u','postgres','--','psql','-XAt','-p','55432','-d','postgres','-c','SHOW server_version_num'], text=True).strip()
+assert int(version) // 10000 == 17, 'Payload server must be PostgreSQL 17'
+clients = {}
+for tool in ('psql','pg_dump','pg_restore','pg_dumpall','pg_config'):
+    text = subprocess.check_output([tool,'--version'], text=True)
+    match = re.search(r'\b(\d+)\.\d+', text)
+    assert match and int(match[1]) == 17, 'Payload tool must match PostgreSQL 17: ' + tool
+    clients[tool] = 17
+manifest = json.loads(pathlib.Path('/opt/dwemerdistro-keys/Config/DBManager/Schema/shared-pg17.json').read_text())
+assert manifest['postgres_major'] == 17 and manifest['scope'] == 'shared'
+print(json.dumps({'major':17, 'clients':clients, 'shared_keys_pg17':True}))
+PY
+'@) | ConvertFrom-Json
 
     # Prove the shared PHP CLI and Apache module carry the security fix, independently of the
     # helper's own report, and keep the evidence that Build-Installer.ps1 checks against the tar.
@@ -475,7 +497,8 @@ service postgresql stop >/dev/null 2>&1 || true
 # below Inno Setup's single-file input limit after adding the Assistant binaries.
 apt-get clean
 find /etc/postgresql -mindepth 3 -maxdepth 3 -type f -name postgresql.conf -print -quit | grep -q .
-sed -ri 's/^[#[:space:]]*port[[:space:]]*=.*/port = 5432/' /etc/postgresql/*/main/postgresql.conf
+pg_cluster=`$(pg_lsclusters --json | python3 -c 'import json,sys; c=json.load(sys.stdin); assert len(c)==1 and str(c[0]["version"])=="17"; n=c[0]["cluster"]; assert n in ("main","dwemer"); print(n)')
+pg_conftool 17 "`$pg_cluster" set port 5432
 rm -rf -- /tmp/* /var/tmp/*
 "@
 
@@ -582,6 +605,7 @@ PY
             commit = $DashboardCommit
         }
         pgvector = $pgvector
+        postgresql = $postgresql
         php_security = $phpSecurity
         payload = [ordered]@{
             filename = $outputFile.Name
