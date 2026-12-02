@@ -172,6 +172,23 @@ For launcher releases that are built with GitHub Actions-injected values, such a
 .\DwemerDistro-Installer\scripts\Build-Installer.ps1 -LauncherSource Wpf -LauncherReleaseZip .\DwemerDistro-win-x64.zip
 ```
 
+## Code Signing
+
+Signing is optional and off by default. Pass `-SignToolPath` with the arguments that pick your certificate and timestamp server. The build then signs every staged `.exe` and `.dll` that is not already signed, has Inno Setup sign the setup program and its uninstaller, and stops if any result lacks a valid signature.
+
+```powershell
+# Certificate in the Windows certificate store (for example a hardware token):
+.\DwemerDistro-Installer\scripts\Build-Installer.ps1 -LauncherReleaseZip .\DwemerDistro-win-x64.zip `
+  -SignToolPath "C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\signtool.exe" `
+  -SignToolArguments '/fd','SHA256','/tr','http://timestamp.digicert.com','/td','SHA256','/a'
+```
+
+Cloud signing services work the same way: pass their `/dlib` and `/dmdf` arguments in `-SignToolArguments`. Never commit certificates, passwords or service credentials to this repository.
+
+## Recovery Launcher Update
+
+`Update Launcher.bat` runs `UpdateLauncher.ps1`, which reads the latest DwemerDistro-Launcher release from the GitHub API, downloads `DwemerDistro-win-x64.zip` only from that repository's release downloads, and installs it only if the file matches the SHA-256 digest GitHub publishes for the asset. A local zip given with `-ReleaseZip` is checked against `-ExpectedSha256` when you pass one.
+
 ## Notes
 
 - If Windows features are enabled during install, setup stops before payload extraction and asks the user to restart Windows before rerunning the installer.

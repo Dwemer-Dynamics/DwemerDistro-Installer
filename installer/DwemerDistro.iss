@@ -44,6 +44,12 @@ PrivilegesRequired=admin
 UninstallFilesDir={app}\Installer
 UninstallDisplayIcon={app}\{#LauncherExeName}
 SetupIconFile=..\staging\Distro\Misc\ddistro.ico
+; Build-Installer.ps1 -SignToolPath defines EnableSigning and passes the "dwemersign" command,
+; so the setup program and its uninstaller carry the same Authenticode signature as the files inside.
+#ifdef EnableSigning
+SignTool=dwemersign
+SignedUninstaller=yes
+#endif
 
 [Messages]
 ; The folder page shows its own space line, including the WSL disk.
@@ -85,10 +91,6 @@ Source: "..\scripts\UpdateLauncher.ps1"; DestDir: "{app}\Installer"; Flags: igno
 [Icons]
 Name: "{commonprograms}\DwemerDistro\DwemerDistro"; Filename: "{app}\{#LauncherExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\{#LauncherExeName}"
 Name: "{commonprograms}\DwemerDistro\Update Launcher"; Filename: "{app}\Update Launcher.bat"; WorkingDir: "{app}"; IconFilename: "{app}\{#LauncherExeName}"
-
-[Run]
-; The WSL install step runs from CurStepChanged(ssPostInstall) so its exit code is checked.
-Filename: "{app}\Installer\DwemerDistroActions.bat"; Parameters: "hide-inno ""{app}\Installer"""; Flags: waituntilterminated runhidden
 
 [UninstallDelete]
 Type: files; Name: "{userdesktop}\DwemerDistro.lnk"

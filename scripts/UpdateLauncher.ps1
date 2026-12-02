@@ -1,7 +1,7 @@
 param(
     [string]$InstallRoot,
-    [string]$DownloadUrl = "https://github.com/Dwemer-Dynamics/DwemerDistro-Launcher/releases/latest/download/DwemerDistro-win-x64.zip",
-    [string]$ReleaseZip
+    [string]$ReleaseZip,
+    [string]$ExpectedSha256
 )
 
 $ErrorActionPreference = "Stop"
@@ -13,6 +13,8 @@ if ([string]::IsNullOrWhiteSpace($InstallRoot)) {
 $InstallRoot = [System.IO.Path]::GetFullPath($InstallRoot)
 $logRoot = Join-Path $InstallRoot "Logs"
 $logPath = Join-Path $logRoot "launcher-recovery-update.log"
+$releaseApiUrl = "https://api.github.com/repos/Dwemer-Dynamics/DwemerDistro-Launcher/releases/latest"
+$packageName = "DwemerDistro-win-x64.zip"
 
 function Write-Log {
     param([string]$Message)
@@ -32,6 +34,41 @@ function Test-IsAdministrator {
     return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
+# The package must match the SHA-256 digest GitHub publishes for the release asset, so a damaged or
+# substituted download is never installed with administrator rights.
+function Get-LatestLauncherPackage {
+    $headers = @{ "User-Agent" = "DwemerDistro-RecoveryUpdater"; "Accept" = "application/vnd.github+json" }
+    $release = Invoke-RestMethod -Uri $releaseApiUrl -Headers $headers -UseBasicParsing
+    $asset = @($release.assets) | Where-Object { $_.name -eq $packageName } | Select-Object -First 1
+    if ($null -eq $asset) {
+        throw "The latest launcher release ($($release.tag_name)) has no $packageName."
+    }
+
+    $uri = [Uri]$asset.browser_download_url
+    if ($uri.Scheme -ne "https" -or $uri.Host -ne "github.com" -or
+        -not $uri.AbsolutePath.StartsWith("/Dwemer-Dynamics/DwemerDistro-Launcher/releases/download/", [StringComparison]::Ordinal)) {
+        throw "Refusing an unexpected launcher download address: $uri"
+    }
+
+    $digest = [string]$asset.digest
+    if ($digest -notmatch '^sha256:([0-9a-fA-F]{64})$') {
+        throw "The latest launcher release ($($release.tag_name)) does not publish a SHA-256 digest for $packageName."
+    }
+
+    return [pscustomobject]@{ Tag = $release.tag_name; Url = $uri.AbsoluteUri; Sha256 = $Matches[1].ToLowerInvariant() }
+}
+
+function Assert-PackageHash {
+    param([string]$Path, [string]$Expected)
+
+    $actual = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actual -ne $Expected.ToLowerInvariant()) {
+        throw "Launcher package SHA-256 mismatch. Expected $Expected, got $actual. Nothing was installed."
+    }
+
+    Write-Log "Launcher package SHA-256 verified: $actual"
+}
+
 function Restart-Elevated {
     $arguments = @(
         "-NoProfile",
@@ -40,13 +77,15 @@ function Restart-Elevated {
         "-File",
         "`"$PSCommandPath`"",
         "-InstallRoot",
-        "`"$InstallRoot`"",
-        "-DownloadUrl",
-        "`"$DownloadUrl`""
+        "`"$InstallRoot`""
     )
 
     if (-not [string]::IsNullOrWhiteSpace($ReleaseZip)) {
         $arguments += @("-ReleaseZip", "`"$ReleaseZip`"")
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedSha256)) {
+        $arguments += @("-ExpectedSha256", $ExpectedSha256)
     }
 
     Write-Host "Requesting administrator permission to update files in $InstallRoot..."
@@ -86,15 +125,24 @@ try {
 
         Write-Log "Using local launcher release zip: $releaseZipFull"
         Copy-Item -LiteralPath $releaseZipFull -Destination $zipPath -Force
+        if (-not [string]::IsNullOrWhiteSpace($ExpectedSha256)) {
+            Assert-PackageHash -Path $zipPath -Expected $ExpectedSha256
+        }
+        else {
+            $localHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            Write-Log "WARNING: No -ExpectedSha256 was given for the local zip. Its SHA-256 is $localHash; compare it with the release SHA256SUMS."
+        }
     }
     else {
-        Write-Log "Downloading latest launcher release from $DownloadUrl"
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $package = Get-LatestLauncherPackage
+        Write-Log "Downloading launcher $($package.Tag) from $($package.Url)"
         Invoke-WebRequest `
-            -Uri $DownloadUrl `
+            -Uri $package.Url `
             -OutFile $zipPath `
             -UseBasicParsing `
             -Headers @{ "User-Agent" = "DwemerDistro-RecoveryUpdater" }
+        Assert-PackageHash -Path $zipPath -Expected $package.Sha256
     }
 
     Write-Log "Extracting launcher release."
