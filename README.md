@@ -179,7 +179,7 @@ Signing is optional and off by default. Pass `-SignToolPath` with the arguments 
 ```powershell
 # Certificate in the Windows certificate store (for example a hardware token):
 .\DwemerDistro-Installer\scripts\Build-Installer.ps1 -LauncherReleaseZip .\DwemerDistro-win-x64.zip `
-  -SignToolPath "C:\Program Files (x86)\Windows Kitsin.0.26100.0d\signtool.exe" `
+  -SignToolPath "C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\signtool.exe" `
   -SignToolArguments '/fd','SHA256','/tr','http://timestamp.digicert.com','/td','SHA256','/a'
 ```
 
