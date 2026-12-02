@@ -3,8 +3,6 @@ setlocal EnableExtensions EnableDelayedExpansion
 
 set "MODE=%~1"
 if /I "%MODE%"=="install" goto :install
-if /I "%MODE%"=="create-shortcut" goto :create_shortcut
-if /I "%MODE%"=="hide-inno" goto :hide_inno
 if /I "%MODE%"=="uninstall" goto :uninstall
 
 echo Unknown mode: %MODE%
@@ -34,38 +32,6 @@ rem Cleanup is best effort: a kept tar never fails an otherwise verified install
 if /I "%CLEANUP_DISTRO%"=="1" call :cleanup_tar
 
 call :log "Install actions complete."
-exit /b 0
-
-:create_shortcut
-set "TARGET_PATH=%~f2"
-set "WORKING_DIRECTORY=%~f3"
-set "SHORTCUT_PATH=%~f4"
-set "ICON_PATH=%~f5"
-
-if not exist "%TARGET_PATH%" exit /b 1
-for %%I in ("%SHORTCUT_PATH%") do if not exist "%%~dpI" mkdir "%%~dpI" >nul 2>&1
-
-set "VBS_FILE=%TEMP%\DwemerDistroShortcut-%RANDOM%-%RANDOM%.vbs"
-> "%VBS_FILE%" echo Set shell = CreateObject("WScript.Shell")
->> "%VBS_FILE%" echo Set shortcut = shell.CreateShortcut(WScript.Arguments(0))
->> "%VBS_FILE%" echo shortcut.TargetPath = WScript.Arguments(1)
->> "%VBS_FILE%" echo shortcut.WorkingDirectory = WScript.Arguments(2)
->> "%VBS_FILE%" echo If WScript.Arguments.Count ^> 3 Then
->> "%VBS_FILE%" echo   If WScript.Arguments(3) ^<^> "" Then shortcut.IconLocation = WScript.Arguments(3)
->> "%VBS_FILE%" echo End If
->> "%VBS_FILE%" echo shortcut.Save
-
-cscript //nologo "%VBS_FILE%" "%SHORTCUT_PATH%" "%TARGET_PATH%" "%WORKING_DIRECTORY%" "%ICON_PATH%" >nul 2>&1
-set "SHORTCUT_EXIT=%ERRORLEVEL%"
-del /f /q "%VBS_FILE%" >nul 2>&1
-exit /b %SHORTCUT_EXIT%
-
-:hide_inno
-set "INSTALLER_DIR=%~f2"
-if not exist "%INSTALLER_DIR%" exit /b 0
-attrib +h "%INSTALLER_DIR%\unins*.exe" >nul 2>&1
-attrib +h "%INSTALLER_DIR%\unins*.dat" >nul 2>&1
-attrib +h "%INSTALLER_DIR%\unins*.msg" >nul 2>&1
 exit /b 0
 
 :uninstall

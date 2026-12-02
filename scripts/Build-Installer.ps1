@@ -6,7 +6,14 @@ param(
     [string]$LauncherReleaseZip,
     [string]$DistroTarPath,
     [string]$DistroResourcePath,
-    [switch]$SkipWpfPublish
+    [switch]$SkipWpfPublish,
+
+    # Optional Authenticode signing. Pass the signtool.exe path and the arguments that select the
+    # certificate and timestamp server, without "sign" or a file name; for example
+    #   -SignToolArguments '/fd','SHA256','/tr','http://timestamp.digicert.com','/td','SHA256','/a'
+    # or the /dlib and /dmdf arguments of a cloud signing service. Without -SignToolPath nothing is signed.
+    [string]$SignToolPath,
+    [string[]]$SignToolArguments = @()
 )
 
 $ErrorActionPreference = "Stop"
@@ -56,6 +63,49 @@ function Resolve-CSharpCompiler {
     }
 
     return $null
+}
+
+function Test-SigningEnabled {
+    return -not [string]::IsNullOrWhiteSpace($SignToolPath)
+}
+
+function Join-SignToolArguments {
+    # Inno Setup receives the sign command as one string, so arguments with spaces are quoted with $q.
+    return ($SignToolArguments | ForEach-Object {
+        if ($_ -match '\s') { '$q' + $_ + '$q' } else { $_ }
+    }) -join ' '
+}
+
+function Invoke-CodeSign {
+    param([string]$Path)
+
+    $existing = Get-AuthenticodeSignature -LiteralPath $Path
+    if ($existing.Status -eq 'Valid') {
+        Write-Host "Already signed: $Path"
+        return
+    }
+
+    & $SignToolPath sign @SignToolArguments $Path
+    if ($LASTEXITCODE -ne 0) {
+        throw "Code signing failed for $Path."
+    }
+
+    $signed = Get-AuthenticodeSignature -LiteralPath $Path
+    if ($signed.Status -ne 'Valid') {
+        throw "Code signing did not produce a valid signature for $Path ($($signed.Status))."
+    }
+
+    Write-Host "Signed: $Path ($($signed.SignerCertificate.Subject))"
+}
+
+function Invoke-StagedCodeSign {
+    # Every executable the installer drops gets a signature; already signed files are left alone.
+    foreach ($folder in @("Launcher", "Support")) {
+        $root = Join-Path $stagingRoot $folder
+        if (Test-Path -LiteralPath $root) {
+            Get-ChildItem -LiteralPath $root -Recurse -File -Include "*.exe", "*.dll" | ForEach-Object { Invoke-CodeSign -Path $_.FullName }
+        }
+    }
 }
 
 function Reset-Staging {
@@ -668,9 +718,34 @@ if ($enableDiskSpanning -eq "yes") {
     Write-Host "Output will be setup exe plus setup-*.bin files; keep them together for distribution." -ForegroundColor Yellow
 }
 
-& $iscc "/DAppVersion=$Version" "/DLauncherExeName=$launcherExeName" "/DEnableDiskSpanning=$enableDiskSpanning" $issPath
+$isccArguments = @("/DAppVersion=$Version", "/DLauncherExeName=$launcherExeName", "/DEnableDiskSpanning=$enableDiskSpanning")
+if (Test-SigningEnabled) {
+    $SignToolPath = [IO.Path]::GetFullPath($SignToolPath)
+    if (-not (Test-Path -LiteralPath $SignToolPath -PathType Leaf)) {
+        throw "signtool.exe not found: $SignToolPath"
+    }
+
+    Invoke-StagedCodeSign
+    # Inno Setup signs the setup program and its uninstaller with the same command; $f is the file.
+    $isccArguments += @("/DEnableSigning=1", ('/Sdwemersign=$q' + $SignToolPath + '$q sign ' + (Join-SignToolArguments) + ' $f'))
+}
+else {
+    Write-Host "Code signing is off (no -SignToolPath). The installer and its programs will be unsigned." -ForegroundColor Yellow
+}
+
+& $iscc @isccArguments $issPath
 if ($LASTEXITCODE -ne 0) {
     throw "Inno Setup build failed."
+}
+
+if (Test-SigningEnabled) {
+    Get-ChildItem -LiteralPath $distRoot -File -Filter "DwemerDistroInstaller*.exe" | ForEach-Object {
+        $signature = Get-AuthenticodeSignature -LiteralPath $_.FullName
+        if ($signature.Status -ne 'Valid') {
+            throw "The built installer is not validly signed: $($_.FullName) ($($signature.Status))."
+        }
+        Write-Host "Installer signature verified: $($_.Name)" -ForegroundColor Green
+    }
 }
 
 Write-Host "Installer build complete. Output folder: $distRoot" -ForegroundColor Green
