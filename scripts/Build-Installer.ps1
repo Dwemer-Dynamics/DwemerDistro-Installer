@@ -126,9 +126,23 @@ function Reset-Staging {
         (Join-Path $stagingFull "Support") | Out-Null
 }
 
-# Debian 12 security fix for CVE-2026-109618 and CVE-2026-109619. Prepare-EmptyDistroPayload.ps1 records it.
-$phpFixedPackageVersion = '8.2.35-1~deb12u1'
-$phpFixedRuntimeVersion = [version]'8.2.35'
+# The one PHP branch each supported Debian release ships, with its security fix for CVE-2026-109618 and
+# CVE-2026-109619 (DLA-4848-1, DSA-6574-1). Prepare-EmptyDistroPayload.ps1 records the branch it verified.
+$phpBranches = @{
+    "8.2" = @{ Debian = "12"; FixedPackage = '8.2.35-1~deb12u1'; FixedRuntime = [version]'8.2.35' }
+    "8.4" = @{ Debian = "13"; FixedPackage = '8.4.27-1~deb13u1'; FixedRuntime = [version]'8.4.27' }
+}
+
+# Payloads recorded before Debian 13 support carry no branch; they were PHP 8.2.
+function Get-PayloadPhpBranch {
+    param([Parameter(Mandatory = $true)][object]$Manifest)
+    $proof = $Manifest.php_security
+    $branch = if ($null -ne $proof -and $proof.PSObject.Properties.Name -contains "php_branch") { [string]$proof.php_branch } else { "8.2" }
+    if (-not $phpBranches.ContainsKey($branch)) {
+        throw "Distro payload records an unsupported PHP branch: $branch"
+    }
+    return $branch
+}
 
 function Test-AsciiDigit {
     param([string]$Text, [int]$Index)
@@ -221,6 +235,9 @@ function Assert-PhpSecurityPayload {
     param([Parameter(Mandatory = $true)][string]$TarPath, [Parameter(Mandatory = $true)][object]$Manifest)
 
     $proof = $Manifest.php_security
+    $branch = Get-PayloadPhpBranch $Manifest
+    $phpFixedPackageVersion = $phpBranches[$branch].FixedPackage
+    $phpFixedRuntimeVersion = $phpBranches[$branch].FixedRuntime
     if ($null -eq $proof -or $proof.schema_version -ne 1 -or $proof.helper_status -ne "fixed" -or
         $Manifest.validation.php_security_fixed -ne $true -or $proof.mod_php.enabled -ne $true -or
         (Compare-DebianVersion ([string]$proof.fixed_package_version) $phpFixedPackageVersion) -lt 0) {
@@ -230,11 +247,16 @@ function Assert-PhpSecurityPayload {
     $extractRoot = Join-Path ([IO.Path]::GetTempPath()) ("DwemerDistro-PhpProof-" + [Guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Path $extractRoot | Out-Null
     try {
-        & tar.exe -xf $TarPath -C $extractRoot ./var/lib/dpkg/status ./usr/bin/php8.2 `
-            ./usr/lib/apache2/modules/libphp8.2.so ./var/lib/dpkg/info/php8.2-cli.md5sums `
-            ./var/lib/dpkg/info/libapache2-mod-php8.2.md5sums
+        & tar.exe -xf $TarPath -C $extractRoot ./var/lib/dpkg/status ./usr/lib/os-release ./usr/bin/php$branch `
+            ./usr/lib/apache2/modules/libphp$branch.so ./var/lib/dpkg/info/php$branch-cli.md5sums `
+            ./var/lib/dpkg/info/libapache2-mod-php$branch.md5sums
         if ($LASTEXITCODE -ne 0) {
             throw "Could not read PHP package state from the distro payload."
+        }
+        $osRelease = Get-Content -LiteralPath (Join-Path $extractRoot "usr\lib\os-release")
+        $debianRelease = $osRelease | Where-Object { $_ -match '^VERSION_ID="?([0-9]+)"?$' } | ForEach-Object { $Matches[1] } | Select-Object -First 1
+        if (-not ($osRelease -contains 'ID=debian') -or $debianRelease -ne $phpBranches[$branch].Debian) {
+            throw "Distro payload is not Debian $($phpBranches[$branch].Debian), which PHP $branch requires (found Debian '$debianRelease')."
         }
 
         $installed = @{}
@@ -249,7 +271,7 @@ function Assert-PhpSecurityPayload {
             if ($source -notmatch '^php[0-9]+\.[0-9]+$') { continue }
             $status = [string]$fields["Status"]
             if ($status -match ' (not-installed|config-files)$') { continue }
-            if ($source -ne "php8.2") {
+            if ($source -ne "php$branch") {
                 throw "Distro payload contains an unsupported PHP branch package: $($fields["Package"])"
             }
             if ($status -ne "install ok installed") {
@@ -258,7 +280,7 @@ function Assert-PhpSecurityPayload {
             $installed[$fields["Package"]] = $fields["Version"]
         }
 
-        foreach ($required in @("php8.2-cli", "php8.2-common", "libapache2-mod-php8.2")) {
+        foreach ($required in @("php$branch-cli", "php$branch-common", "libapache2-mod-php$branch")) {
             if (-not $installed.ContainsKey($required)) {
                 throw "Distro payload is missing PHP package $required."
             }
@@ -275,18 +297,18 @@ function Assert-PhpSecurityPayload {
             throw "PHP security evidence is stale: it does not match the payload's installed PHP packages."
         }
 
-        Assert-PackagedFile $extractRoot "php8.2-cli" "usr/bin/php8.2" ([string]$proof.php_cli.sha256)
-        Assert-PackagedFile $extractRoot "libapache2-mod-php8.2" "usr/lib/apache2/modules/libphp8.2.so" ([string]$proof.mod_php.sha256)
+        Assert-PackagedFile $extractRoot "php$branch-cli" "usr/bin/php$branch" ([string]$proof.php_cli.sha256)
+        Assert-PackagedFile $extractRoot "libapache2-mod-php$branch" "usr/lib/apache2/modules/libphp$branch.so" ([string]$proof.mod_php.sha256)
         foreach ($runtime in @(
-            @("PHP CLI", (Join-Path $extractRoot "usr\bin\php8.2"), [string]$proof.php_cli.runtime_version),
-            @("Apache PHP module", (Join-Path $extractRoot "usr\lib\apache2\modules\libphp8.2.so"), [string]$proof.mod_php.runtime_version))) {
+            @("PHP CLI", (Join-Path $extractRoot "usr\bin\php$branch"), [string]$proof.php_cli.runtime_version),
+            @("Apache PHP module", (Join-Path $extractRoot "usr\lib\apache2\modules\libphp$branch.so"), [string]$proof.mod_php.runtime_version))) {
             $embedded = Get-EmbeddedPhpVersion $runtime[1]
             $parsed = [version]$embedded
-            if ($parsed.Major -ne 8 -or $parsed.Minor -ne 2 -or $parsed -lt $phpFixedRuntimeVersion -or $embedded -ne $runtime[2]) {
-                throw "$($runtime[0]) in the payload reports PHP $embedded; $phpFixedRuntimeVersion or later on 8.2 is required."
+            if ("$($parsed.Major).$($parsed.Minor)" -ne $branch -or $parsed -lt $phpFixedRuntimeVersion -or $embedded -ne $runtime[2]) {
+                throw "$($runtime[0]) in the payload reports PHP $embedded; $phpFixedRuntimeVersion or later on $branch is required."
             }
         }
-        Write-Host "Validated PHP security update: $($versions[0])" -ForegroundColor Green
+        Write-Host "Validated PHP $branch security update: $($versions[0])" -ForegroundColor Green
     }
     finally {
         $finalExtractRoot = [IO.Path]::GetFullPath($extractRoot)
@@ -426,6 +448,7 @@ function Assert-EmptyDistroPayload {
     $identityInitializerFound = $false
     $freshImageMarkerFound = $false
     $modPhpEnabled = $false
+    $payloadPhpBranch = Get-PayloadPhpBranch $manifest
     $assistantAllowed = @('agent/attestation.json', 'agent/serve.lock')
     $assistantDirectories = @('', 'agent', 'agent/threads', 'tasks', 'codex-home', 'api')
     $gitConfigEntries = [System.Collections.Generic.List[string]]::new()
@@ -451,7 +474,7 @@ function Assert-EmptyDistroPayload {
         if ($entry -eq "var/www/html/Dwemer-Dashboard/index.php") {
             $dashboardFound = $true
         }
-        if ($entry -eq "etc/apache2/mods-enabled/php8.2.load") { $modPhpEnabled = $true }
+        if ($entry -eq "etc/apache2/mods-enabled/php$payloadPhpBranch.load") { $modPhpEnabled = $true }
         if ($entry -eq $manifest.pgvector.library.TrimStart('/')) {
             $pgvectorFound = $true
         }
@@ -488,7 +511,7 @@ function Assert-EmptyDistroPayload {
         throw "Distro payload is missing fresh-install identity initialization."
     }
     if (-not $modPhpEnabled) {
-        throw "Distro payload does not enable the Apache PHP 8.2 module."
+        throw "Distro payload does not enable the Apache PHP $payloadPhpBranch module."
     }
     $machineId = & tar.exe -xOf $TarPath ./etc/machine-id
     if ($LASTEXITCODE -ne 0 -or -not [string]::IsNullOrWhiteSpace(($machineId -join ""))) {

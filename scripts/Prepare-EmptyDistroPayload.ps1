@@ -30,9 +30,12 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-# Debian 12 security fix for CVE-2026-109618 and CVE-2026-109619. Build-Installer.ps1 requires the same minimum.
-$PhpFixedPackageVersion = '8.2.35-1~deb12u1'
-$PhpFixedRuntimeVersion = '8.2.35'
+# The one PHP branch each supported Debian release ships, with its security fix for CVE-2026-109618 and
+# CVE-2026-109619 (DLA-4848-1, DSA-6574-1). Core's ensure_php_security and Build-Installer.ps1 use the same table.
+$PhpBranches = @{
+    "12" = @{ Branch = "8.2"; FixedPackage = '8.2.35-1~deb12u1'; FixedRuntime = '8.2.35' }
+    "13" = @{ Branch = "8.4"; FixedPackage = '8.4.27-1~deb13u1'; FixedRuntime = '8.4.27' }
+}
 
 function Invoke-NativeChecked {
     param(
@@ -71,7 +74,12 @@ function Convert-ToWslPath {
 
     # WSL's command-line shell consumes unquoted backslashes in paths without spaces.
     $normalizedPath = $WindowsPath.Replace('\', '/')
-    $result = & wsl.exe --distribution $DistributionName --user root -- wslpath -a $normalizedPath
+    # A large freshly imported distro can time out on its first start (HCS_E_CONNECTION_TIMEOUT).
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        $result = & wsl.exe --distribution $DistributionName --user root -- wslpath -a $normalizedPath
+        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($result)) { break }
+        Start-Sleep -Seconds 5
+    }
     if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($result)) {
         throw "Could not convert to a WSL path: $WindowsPath"
     }
@@ -267,6 +275,13 @@ try {
     $registered = $true
 
     $coreWslPath = Convert-ToWslPath -WindowsPath $distroCore
+    $debianRelease = ((Invoke-StagingBash -Command '. /etc/os-release && test "$ID" = debian && printf "%s" "$VERSION_ID"') -join "").Trim()
+    if (-not $PhpBranches.ContainsKey($debianRelease)) {
+        throw "Use a Debian 12 or Debian 13 base image (found Debian '$debianRelease')."
+    }
+    $PhpBranch = $PhpBranches[$debianRelease].Branch
+    $PhpFixedPackageVersion = $PhpBranches[$debianRelease].FixedPackage
+    $PhpFixedRuntimeVersion = $PhpBranches[$debianRelease].FixedRuntime
     if (-not $SharedKeysRuntimeBundle) { throw "Provide the pinned code-only shared-key runtime bundle for this unpublished candidate." }
     $keysBundleWslPath = Convert-ToWslPath -WindowsPath ([IO.Path]::GetFullPath($SharedKeysRuntimeBundle))
     Invoke-StagingBash -Command @"
@@ -279,7 +294,10 @@ find /home/dwemer/dwemerdistro/bin /home/dwemer/dwemerdistro/etc -type f -exec s
 sed -i 's/\r$//' /home/dwemer/dwemerdistro/update.sh /home/dwemer/dwemerdistro/.version.txt
 chmod +x /home/dwemer/dwemerdistro/update.sh /home/dwemer/dwemerdistro/bin/*
 # Fresh images start from the shipped defaults; update.sh keeps existing copies unchanged.
-install -o root -g root -m 644 /home/dwemer/dwemerdistro/etc/php.ini /etc/php/8.2/apache2/php.ini
+# Core's default php.ini is written for PHP 8.2; PHP 8.4 keeps Debian's php.ini, as Core's update.sh does.
+if [ '$PhpBranch' = 8.2 ]; then
+    install -o root -g root -m 644 /home/dwemer/dwemerdistro/etc/php.ini /etc/php/8.2/apache2/php.ini
+fi
 install -o root -g root -m 644 /home/dwemer/dwemerdistro/etc/dwemerdistro-lmstudio.json /etc/dwemerdistro-lmstudio.json
 install -o root -g root -m 644 /home/dwemer/dwemerdistro/etc/cuda_config /etc/cuda_config
 # A redistributable image must already have one PG17 cluster, with no retained donor data.
@@ -401,7 +419,7 @@ set -euo pipefail
 shopt -s inherit_errexit
 runtime_fixed() {
     case "$1" in
-        8.2.*) dpkg --compare-versions "$1" ge "$FIXED_RUNTIME" ;;
+        "$PHP_BRANCH".*) dpkg --compare-versions "$1" ge "$FIXED_RUNTIME" ;;
         *) return 1 ;;
     esac
 }
@@ -415,56 +433,65 @@ package_version() {
 evidence="$(/usr/local/bin/ensure_php_security --check --json)"
 helper_json="${evidence#DDISTRO_PHP_SECURITY }"
 test "$helper_json" != "$evidence"
-cli_package="$(package_version php8.2-cli)"
-mod_package="$(package_version libapache2-mod-php8.2)"
+cli_package="$(package_version "php$PHP_BRANCH-cli")"
+mod_package="$(package_version "libapache2-mod-php$PHP_BRANCH")"
 test "$cli_package" = "$mod_package"
-test "$(readlink -f "$(command -v php)")" = /usr/bin/php8.2
-cli_runtime="$(/usr/bin/php8.2 -n -r 'echo PHP_VERSION;')"
-mod_runtime="$(LC_ALL=C grep -a -o -m 1 'X-Powered-By: PHP/[0-9][0-9.]*' /usr/lib/apache2/modules/libphp8.2.so | head -n 1 | sed 's#.*PHP/##')"
+test "$(readlink -f "$(command -v php)")" = "/usr/bin/php$PHP_BRANCH"
+cli_runtime="$("/usr/bin/php$PHP_BRANCH" -n -r 'echo PHP_VERSION;')"
+mod_runtime="$(LC_ALL=C grep -a -o -m 1 'X-Powered-By: PHP/[0-9][0-9.]*' "/usr/lib/apache2/modules/libphp$PHP_BRANCH.so" | head -n 1 | sed 's#.*PHP/##')"
 runtime_fixed "$cli_runtime"
 runtime_fixed "$mod_runtime"
-a2query -q -m php8.2
-cmp -s /etc/php/8.2/apache2/php.ini /home/dwemer/dwemerdistro/etc/php.ini
-cli_sha="$(sha256sum /usr/bin/php8.2 | cut -d ' ' -f 1)"
-mod_sha="$(sha256sum /usr/lib/apache2/modules/libphp8.2.so | cut -d ' ' -f 1)"
-python3 - "$helper_json" "$FIXED_PACKAGE" "$FIXED_RUNTIME" "$cli_package" "$cli_runtime" "$cli_sha" "$mod_package" "$mod_runtime" "$mod_sha" <<'PY'
+a2query -q -m "php$PHP_BRANCH"
+# Core ships its default php.ini for PHP 8.2 only; PHP 8.4 keeps the Debian package default.
+if [ "$PHP_BRANCH" = 8.2 ]; then
+    cmp -s /etc/php/8.2/apache2/php.ini /home/dwemer/dwemerdistro/etc/php.ini
+    php_ini_default=distro
+else
+    php_ini_default=debian
+fi
+cli_sha="$(sha256sum "/usr/bin/php$PHP_BRANCH" | cut -d ' ' -f 1)"
+mod_sha="$(sha256sum "/usr/lib/apache2/modules/libphp$PHP_BRANCH.so" | cut -d ' ' -f 1)"
+python3 - "$PHP_BRANCH" "$php_ini_default" "$helper_json" "$FIXED_PACKAGE" "$FIXED_RUNTIME" "$cli_package" "$cli_runtime" "$cli_sha" "$mod_package" "$mod_runtime" "$mod_sha" <<'PY'
 import json, sys
-helper = json.loads(sys.argv[1])
-fixed_package, fixed_runtime, cli_package, cli_runtime, cli_sha, mod_package, mod_runtime, mod_sha = sys.argv[2:]
+branch, php_ini_default = sys.argv[1:3]
+helper = json.loads(sys.argv[3])
+fixed_package, fixed_runtime, cli_package, cli_runtime, cli_sha, mod_package, mod_runtime, mod_sha = sys.argv[4:]
 packages = helper["packages"]
 names = {package["name"] for package in packages}
 if (helper["schema_version"] != 1 or helper["status"] != "fixed" or helper["fixed_package_version"] != fixed_package
         or helper["php_cli_version"] != cli_runtime or helper["mod_php_runtime_version"] != mod_runtime
         or helper["mod_php_package_version"] != mod_package
-        or helper["apache_php_module"] != "/usr/lib/apache2/modules/libphp8.2.so"
+        or helper["apache_php_module"] != f"/usr/lib/apache2/modules/libphp{branch}.so"
         or helper["stale_processes"] != 0 or helper["process_scan"] != "complete"
-        or not {"php8.2-cli", "php8.2-common", "libapache2-mod-php8.2"} <= names
+        or not {f"php{branch}-cli", f"php{branch}-common", f"libapache2-mod-php{branch}"} <= names
         or any(package["version"] != cli_package for package in packages)):
     sys.exit("PHP security helper evidence does not match the installed packages.")
 print(json.dumps({
     "schema_version": 1,
+    "php_branch": branch,
     "advisories": ["CVE-2026-109618", "CVE-2026-109619"],
     "fixed_package_version": fixed_package,
     "fixed_runtime_version": fixed_runtime,
     "security_suite": helper["security_suite"],
     "helper_status": helper["status"],
-    "php_cli": {"package": "php8.2-cli", "version": cli_package, "runtime_version": cli_runtime,
-                "binary": "/usr/bin/php8.2", "sha256": cli_sha},
-    "mod_php": {"package": "libapache2-mod-php8.2", "version": mod_package, "runtime_version": mod_runtime,
-                "library": "/usr/lib/apache2/modules/libphp8.2.so", "sha256": mod_sha, "enabled": True},
+    "php_cli": {"package": f"php{branch}-cli", "version": cli_package, "runtime_version": cli_runtime,
+                "binary": f"/usr/bin/php{branch}", "sha256": cli_sha},
+    "mod_php": {"package": f"libapache2-mod-php{branch}", "version": mod_package, "runtime_version": mod_runtime,
+                "library": f"/usr/lib/apache2/modules/libphp{branch}.so", "sha256": mod_sha, "enabled": True},
     "packages": packages,
-    "apache_php_ini_is_distro_default": True,
+    "apache_php_ini_is_distro_default": php_ini_default == "distro",
+    "apache_php_ini_default": php_ini_default,
     "stale_processes": helper["stale_processes"],
     "process_scan": helper["process_scan"],
     "verified_at_utc": helper["checked_at_utc"],
 }))
 PY
 '@
-    $phpSecurityJson = Invoke-StagingBash -Command ("FIXED_PACKAGE='$PhpFixedPackageVersion'`nFIXED_RUNTIME='$PhpFixedRuntimeVersion'`n" + $phpEvidenceScript)
+    $phpSecurityJson = Invoke-StagingBash -Command ("PHP_BRANCH='$PhpBranch'`nFIXED_PACKAGE='$PhpFixedPackageVersion'`nFIXED_RUNTIME='$PhpFixedRuntimeVersion'`n" + $phpEvidenceScript)
     $phpSecurity = (($phpSecurityJson -join "`n") | ConvertFrom-Json)
     if ($phpSecurity.helper_status -ne "fixed" -or $phpSecurity.stale_processes -ne 0 -or
         $phpSecurity.process_scan -ne "complete" -or
-        $phpSecurity.fixed_package_version -ne $PhpFixedPackageVersion -or
+        $phpSecurity.fixed_package_version -ne $PhpFixedPackageVersion -or $phpSecurity.php_branch -ne $PhpBranch -or
         $phpSecurity.php_cli.sha256 -notmatch '^[0-9a-f]{64}$' -or
         $phpSecurity.mod_php.sha256 -notmatch '^[0-9a-f]{64}$') {
         throw "Staging distro did not prove the PHP security update."
