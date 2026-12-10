@@ -383,10 +383,10 @@ function Assert-EmptyDistroPayload {
     foreach ($tool in @('psql', 'pg_dump', 'pg_restore', 'pg_dumpall', 'pg_config')) {
         if ($postgres.Value.clients.$tool -ne 17) { throw "Payload tool must match PostgreSQL 17: $tool" }
     }
-    if ($manifest.validation.reign_runtime_manager_installed -ne $true -or
+    if ($manifest.validation.server_manager_installed -ne $true -or
         $manifest.validation.default_database_utf8 -ne $true -or
         $manifest.validation.default_locale_utf8 -ne $true) {
-        throw "Rebuild the empty payload with Reign support and verified UTF-8 defaults."
+        throw "Rebuild the empty payload with the shared server manager and verified UTF-8 defaults."
     }
     if ($manifest.distro_core.dirty -ne $false) {
         throw "Release installers require a payload built from a clean distro-core commit."

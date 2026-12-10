@@ -508,7 +508,6 @@ test ! -e /var/lib/lorkhanserver
 test ! -e /var/www/html/ReignServer
 test ! -e /var/lib/dwemerdistro/reign
 test ! -e /opt/dwemerdistro/reign
-test -x /usr/local/bin/ddistro_reign
 grep -Eq '^LANG="?C.UTF-8"?$' /etc/default/locale
 grep -Eq '^LC_ALL="?C.UTF-8"?$' /etc/default/locale
 test ! -e /var/www/html/data/dwemer.sql
@@ -645,7 +644,6 @@ PY
             forbidden_server_paths_absent = $true
             application_databases_absent = $true
             server_manager_installed = $true
-            reign_runtime_manager_installed = $true
             default_database_utf8 = $true
             default_locale_utf8 = $true
             netcat_available = $true
