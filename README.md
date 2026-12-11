@@ -22,7 +22,7 @@
 
 DwemerDistro runs the servers for Dwemer Dynamics AI mods on your PC. Install it once, then use the launcher to set up, run and update the mods you play.
 
-- **One install for every mod.** CHIM, Stobe, Dialectic, Reign and LORKHAN run side by side.
+- **One install for every mod.** CHIM, STOBE, DIALECTIC, REIGN and LORKHAN run side by side.
 - **A launcher that does the work.** Quickstart, updates, repair and rollback, all from one Windows app.
 - **Voices and AI your way.** Local voice, speech and language-model components, or an online AI service.
 - **Kept to itself.** It runs in WSL as its own system, separate from Ubuntu or any other WSL setup you have.
@@ -41,9 +41,9 @@ You need 64-bit Windows with WSL2 support, hardware virtualization turned on, ad
 | Mod | Game | Guide |
 |---|---|---|
 | [CHIM](https://github.com/Dwemer-Dynamics/CHIM) | Skyrim Special Edition and Skyrim VR | [Install CHIM](https://dwemerdynamics.com/chim/installation/) |
-| [Stobe](https://github.com/Dwemer-Dynamics/STOBE) | Kenshi | [Install Stobe](https://dwemerdynamics.com/stobe/installation/) |
-| [Dialectic](https://github.com/Dwemer-Dynamics/Dialectic) | Fallout: New Vegas and Tale of Two Wastelands | [Install Dialectic](https://dwemerdynamics.com/dialectic/installation/) |
-| [Reign](https://github.com/Dwemer-Dynamics/Reign) | Mount &amp; Blade II: Bannerlord | [Start Reign](https://dwemerdynamics.com/reign/getting-started/) |
+| [STOBE](https://github.com/Dwemer-Dynamics/STOBE) | Kenshi | [Install STOBE](https://dwemerdynamics.com/stobe/installation/) |
+| [DIALECTIC](https://github.com/Dwemer-Dynamics/Dialectic) | Fallout: New Vegas and Tale of Two Wastelands | [Install DIALECTIC](https://dwemerdynamics.com/dialectic/installation/) |
+| [REIGN](https://github.com/Dwemer-Dynamics/Reign) | Mount &amp; Blade II: Bannerlord | [Start REIGN](https://dwemerdynamics.com/reign/getting-started/) |
 | [LORKHAN](https://github.com/Dwemer-Dynamics/LORKHAN) (beta) | Morrowind on OpenMW | [Install LORKHAN](https://dwemerdynamics.com/lorkhan/installation/) |
 | [KAGRENAC](https://github.com/Dwemer-Dynamics/KAGRENAC) | Build your own AI mod | [Start building](https://dwemerdynamics.com/custom-mods/) |
 
