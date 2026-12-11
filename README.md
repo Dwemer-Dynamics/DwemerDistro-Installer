@@ -1,4 +1,59 @@
-# DwemerDistro Installer
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/dwemerdistro-title-dark.png">
+    <img src="assets/readme/dwemerdistro-title-light.png" alt="DWEMERDISTRO" height="96">
+  </picture>
+</p>
+
+<p align="center"><b>The home for Dwemer Dynamics AI mods.</b><br>Windows installer</p>
+
+<p align="center">
+  <a href="https://github.com/Dwemer-Dynamics/DwemerDistro-Installer/releases/latest"><img src="https://img.shields.io/github/v/release/Dwemer-Dynamics/DwemerDistro-Installer?style=for-the-badge&label=Latest%20release&color=d98f40" alt="Latest release"></a>
+  <a href="https://dwemerdynamics.com/dwemerdistro/"><img src="https://img.shields.io/badge/Install%20guide-dwemerdynamics.com-555?style=for-the-badge" alt="Install guide"></a>
+  <a href="https://discord.gg/NDn9qud2ug"><img src="https://img.shields.io/badge/Discord-Join-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord"></a>
+  <a href="https://www.patreon.com/DwemerDynamics"><img src="https://img.shields.io/badge/Patreon-Support-F96854?style=for-the-badge&logo=patreon&logoColor=white" alt="Patreon"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/Dwemer-Dynamics/DwemerDistro-Installer/releases/latest/download/DwemerDistroInstaller.exe"><img src="assets/readme/download-dwemerdistro.png" alt="Download DwemerDistro" width="440"></a>
+</p>
+
+## What is DwemerDistro?
+
+DwemerDistro runs the servers for Dwemer Dynamics AI mods on your PC. Install it once, then use the launcher to set up, run and update the mods you play.
+
+- **One install for every mod.** CHIM, STOBE, DIALECTIC, REIGN and LORKHAN run side by side.
+- **A launcher that does the work.** Quickstart, updates, repair and rollback, all from one Windows app.
+- **Voices and AI your way.** Local voice, speech and language-model components, or an online AI service.
+- **Kept to itself.** It runs in WSL as its own system, separate from Ubuntu or any other WSL setup you have.
+- **No special graphics card needed.** Quickstart picks a setup that suits your PC.
+
+## Get started
+
+You need 64-bit Windows with WSL2 support, hardware virtualization turned on, administrator rights and a local drive.
+
+1. **Download [DwemerDistroInstaller.exe](https://github.com/Dwemer-Dynamics/DwemerDistro-Installer/releases/latest/download/DwemerDistroInstaller.exe)** from the [latest release](https://github.com/Dwemer-Dynamics/DwemerDistro-Installer/releases/latest).
+2. **Run the installer** and allow the administrator prompt. Keep `C:\DwemerDistro` and leave the WSL setup options ticked. If Windows asks to restart, restart and run it again.
+3. **Open DwemerDistro** from the desktop shortcut. **Quickstart** walks you through setup: accept the recommended setup, update the distro and tick the mods you play.
+4. **Install the recommended voices**, then click **Start Server**.
+5. **Set up your game.** Follow your mod's guide below.
+
+| Mod | Game | Guide |
+|---|---|---|
+| [CHIM](https://github.com/Dwemer-Dynamics/CHIM) | Skyrim Special Edition and Skyrim VR | [Install CHIM](https://dwemerdynamics.com/chim/installation/) |
+| [STOBE](https://github.com/Dwemer-Dynamics/STOBE) | Kenshi | [Install STOBE](https://dwemerdynamics.com/stobe/installation/) |
+| [DIALECTIC](https://github.com/Dwemer-Dynamics/Dialectic) | Fallout: New Vegas and Tale of Two Wastelands | [Install DIALECTIC](https://dwemerdynamics.com/dialectic/installation/) |
+| [REIGN](https://github.com/Dwemer-Dynamics/Reign) | Mount &amp; Blade II: Bannerlord | [Start REIGN](https://dwemerdynamics.com/reign/getting-started/) |
+| [LORKHAN](https://github.com/Dwemer-Dynamics/LORKHAN) (beta) | Morrowind on OpenMW | [Install LORKHAN](https://dwemerdynamics.com/lorkhan/installation/) |
+| [KAGRENAC](https://github.com/Dwemer-Dynamics/KAGRENAC) | Build your own AI mod | [Start building](https://dwemerdynamics.com/custom-mods/) |
+
+## Help
+
+- [DwemerDistro guide](https://dwemerdynamics.com/dwemerdistro/), including [what to do if the installer stops](https://dwemerdynamics.com/dwemerdistro/#Install)
+- Setup problems? Bring `C:\DwemerDistro\Logs\install.log` to [Discord](https://discord.gg/NDn9qud2ug).
+
+<details>
+<summary><b>For developers</b></summary>
 
 Fresh payloads require a PostgreSQL 17 base image with one automatic cluster (`main` or
 `dwemer`) and no retained migration donor. Prepare the base separately; the payload builder
@@ -21,7 +76,7 @@ Launcher-only auto-updates should be handled by the launcher/updater system late
 
 Fresh WSL payloads contain the shared distro runtime but no game servers or application databases. Quickstart lets the user choose CHIM, LORKHAN, Dialectic, Stobe, and Reign independently, and the launcher can install, repair, update, uninstall, or reinstall each server later.
 
-## Default Layout
+### Default Layout
 
 The installer defaults to:
 
@@ -51,7 +106,7 @@ That avoids AppData and avoids putting the mutable WSL VHDX under `Program Files
 
 The install folder must be on a local drive. UNC paths and mapped network drives are rejected on the folder page, because the WSL ownership guard only recognizes local, absolute, non-redirected paths.
 
-## Installer Wizard
+### Installer Wizard
 
 The installer includes a dedicated **DwemerDistro WSL Setup** page after the install folder selection.
 
@@ -106,7 +161,7 @@ The prerequisite helper handles WSL preparation and compatibility/restart report
 
 Registration detection uses the prerequisite helper's UTF-16-aware WSL reader, not batch text parsing. A failed registration check stops import and cleanup. The batch import step skips existing registrations before running its update/import actions, and a fresh import is checked again before reporting success. Failed import or cleanup leaves a clear incomplete-setup message and a nonzero silent-setup exit code; installed launcher files remain available for recovery.
 
-## Build
+### Build
 
 Install Inno Setup 6, then run:
 
@@ -156,7 +211,7 @@ DwemerDistro-Installer\dist\
 
 The build script automatically enables Inno Setup disk spanning only if the tar payload is larger than `4,200,000,000` bytes, matching Inno Setup's documented requirement for very large compressed installs. If disk spanning is enabled, output will be a setup exe plus `setup-*.bin` files that must be kept together.
 
-## Python Fallback Build Option
+### Python Fallback Build Option
 
 If you explicitly need the old launcher for comparison, build the setup with:
 
@@ -172,7 +227,7 @@ For launcher releases that are built with GitHub Actions-injected values, such a
 .\DwemerDistro-Installer\scripts\Build-Installer.ps1 -LauncherSource Wpf -LauncherReleaseZip .\DwemerDistro-win-x64.zip
 ```
 
-## Code Signing
+### Code Signing
 
 Signing is optional and off by default. Pass `-SignToolPath` with the arguments that pick your certificate and timestamp server. The build then signs every staged `.exe` and `.dll` that is not already signed, has Inno Setup sign the setup program and its uninstaller, and stops if any result lacks a valid signature.
 
@@ -185,11 +240,11 @@ Signing is optional and off by default. Pass `-SignToolPath` with the arguments 
 
 Cloud signing services work the same way: pass their `/dlib` and `/dmdf` arguments in `-SignToolArguments`. Never commit certificates, passwords or service credentials to this repository.
 
-## Recovery Launcher Update
+### Recovery Launcher Update
 
 `Update Launcher.bat` runs `UpdateLauncher.ps1`, which reads the latest DwemerDistro-Launcher release from the GitHub API, downloads `DwemerDistro-win-x64.zip` only from that repository's release downloads, and installs it only if the file matches the SHA-256 digest GitHub publishes for the asset. A local zip given with `-ReleaseZip` is checked against `-ExpectedSha256` when you pass one.
 
-## Notes
+### Notes
 
 - If Windows features are enabled during install, setup stops before payload extraction and asks the user to restart Windows before rerunning the installer.
 - The bootstrap skips WSL import if `DwemerAI4Skyrim3` is already registered.
@@ -199,3 +254,11 @@ Cloud signing services work the same way: pass their `/dlib` and `/dmdf` argumen
 - WSL removes its registered disk. The helper deletes only empty storage directories, never unrecognized leftover files. Run it from the Windows account that installed the distro; elevation as a different account does not authorize deletion.
 - Ownership decisions are retained in `%LOCALAPPDATA%\DwemerDistro\uninstall.log`, outside the application folder.
 - If a standard user installed the distro via an elevated admin account mismatch, WSL may only see the distro from the original installing Windows account. The install log will note that case and show the manual command.
+
+</details>
+
+## License
+
+See [LICENSE](LICENSE).
+
+<p align="center"><a href="https://dwemerdynamics.com"><sub>A Dwemer Dynamics project</sub></a></p>
