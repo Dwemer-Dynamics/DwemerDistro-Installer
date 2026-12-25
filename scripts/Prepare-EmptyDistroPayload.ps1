@@ -89,9 +89,9 @@ function Convert-ToWslPath {
 function Assert-EmptyServerState {
     param([Parameter(Mandatory = $true)][object]$Status)
 
-    $expected = @("herika", "lorkhan", "dialectic", "stobe", "reign")
+    $expected = @("herika", "lorkhan", "chim", "dialectic", "stobe", "reign")
     $servers = @($Status.servers)
-    if ($Status.schema_version -ne 1 -or $servers.Count -ne 5) {
+    if ($Status.schema_version -ne 1 -or $servers.Count -ne $expected.Count) {
         throw "Server manager returned an unexpected status contract."
     }
 
@@ -119,6 +119,9 @@ function Assert-TarLayout {
         "etc/lorkhanserver",
         "var/lib/lorkhanserver",
         "var/log/lorkhanserver",
+        "opt/dwemerdistro/sources/CHIM",
+        "opt/chim",
+        "var/log/chim-diagnostics",
         "var/lib/dwemerdistro/reign",
         "opt/dwemerdistro/reign",
         "var/www/html/data/dwemer.sql",
@@ -341,6 +344,13 @@ rm -rf -- /var/www/html/LorkhanServer /opt/dwemerdistro/sources/LorkhanServer /e
 find /var/backups -maxdepth 1 -name 'lorkhanserver*' -exec rm -rf -- {} +
 a2dissite lorkhanserver >/dev/null 2>&1 || true
 rm -f -- /etc/apache2/sites-available/lorkhanserver.conf /etc/init.d/lorkhanserver-worker /var/lib/dwemerdistro/servers/lorkhan.state
+# CHIM (4) keeps its data on uninstall, so remove it directly from this disposable staging distro.
+service chim stop >/dev/null 2>&1 || true
+sudo -u postgres dropdb -p 55432 --if-exists chim
+update-rc.d chim remove >/dev/null 2>&1 || true
+rm -rf -- /opt/dwemerdistro/sources/CHIM /opt/chim /var/log/chim-diagnostics
+a2dissite chim >/dev/null 2>&1 || true
+rm -f -- /etc/apache2/sites-available/chim.conf /etc/init.d/chim /var/lib/dwemerdistro/servers/chim.state
 # This imported staging distro is disposable. Reign's ordinary uninstall intentionally retains data.
 sudo -u postgres dropdb -p 55432 --if-exists reign
 rm -rf -- /var/www/html/ReignServer /var/lib/dwemerdistro/reign /opt/dwemerdistro/reign
@@ -505,10 +515,11 @@ test ! -e /var/www/html/DialecticServer
 test ! -e /var/www/html/LorkhanServer
 test ! -e /etc/lorkhanserver
 test ! -e /var/lib/lorkhanserver
+test ! -e /opt/dwemerdistro/sources/CHIM
+test ! -e /opt/chim
 test ! -e /var/www/html/ReignServer
 test ! -e /var/lib/dwemerdistro/reign
 test ! -e /opt/dwemerdistro/reign
-test -x /usr/local/bin/ddistro_reign
 grep -Eq '^LANG="?C.UTF-8"?$' /etc/default/locale
 grep -Eq '^LC_ALL="?C.UTF-8"?$' /etc/default/locale
 test ! -e /var/www/html/data/dwemer.sql

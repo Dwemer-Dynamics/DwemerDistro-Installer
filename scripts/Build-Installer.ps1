@@ -420,7 +420,7 @@ function Assert-EmptyDistroPayload {
     }
 
     $servers = @($manifest.server_status.servers)
-    foreach ($product in @("herika", "lorkhan", "dialectic", "stobe", "reign")) {
+    foreach ($product in @("herika", "lorkhan", "chim", "dialectic", "stobe", "reign")) {
         $server = @($servers | Where-Object product -eq $product)
         if ($server.Count -ne 1 -or $server[0].state -ne "not-installed" -or $server[0].database_present -ne $false) {
             throw "Distro payload manifest does not prove that '$product' is absent."
@@ -437,6 +437,9 @@ function Assert-EmptyDistroPayload {
         "etc/lorkhanserver",
         "var/lib/lorkhanserver",
         "var/log/lorkhanserver",
+        "opt/dwemerdistro/sources/CHIM",
+        "opt/chim",
+        "var/log/chim-diagnostics",
         "var/lib/dwemerdistro/reign",
         "opt/dwemerdistro/reign",
         "var/www/html/data/dwemer.sql",
