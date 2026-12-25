@@ -329,8 +329,8 @@ function Assert-AssistantPayload {
     }
     $files = $proof.Value.files
     $pinned = @{
-        '/opt/dwemerdistro-agent/runtime/codex-x86_64-unknown-linux-musl' = '399ff69c431c066e40de318fba45c2b07f45a76b19939d247ee4828fc70c4215'
-        '/opt/dwemerdistro-agent/runtime/codex-code-mode-host' = '8724d73ec190536233ab4628d24a071bfbcf27e5124f08fe35129f26fe48b916'
+        '/opt/dwemerdistro-agent/runtime/codex-x86_64-unknown-linux-musl' = 'edfc602904a8b44824d8741ee1c38574ba880734157e17181de72aa56deac316'
+        '/opt/dwemerdistro-agent/runtime/codex-code-mode-host' = 'f7d8d2508f4c757b712ba736579b95d3249b602245136760cd95770cd21d9fec'
     }
     $required = @('ddistro_api', 'ddistro_agent', 'ddistro', 'ddistro_changes', 'ddistro_access',
         'ddistro_exec', 'ddistro_run', 'ddistro_keys', 'install_shared_keys', 'install_assistant_runtime') | ForEach-Object { '/usr/local/bin/' + $_ }
@@ -383,10 +383,13 @@ function Assert-EmptyDistroPayload {
     foreach ($tool in @('psql', 'pg_dump', 'pg_restore', 'pg_dumpall', 'pg_config')) {
         if ($postgres.Value.clients.$tool -ne 17) { throw "Payload tool must match PostgreSQL 17: $tool" }
     }
-    if ($manifest.validation.reign_runtime_manager_installed -ne $true -or
+    if ($manifest.validation.server_manager_installed -ne $true -or
         $manifest.validation.default_database_utf8 -ne $true -or
         $manifest.validation.default_locale_utf8 -ne $true) {
-        throw "Rebuild the empty payload with Reign support and verified UTF-8 defaults."
+        throw "Rebuild the empty payload with the server manager and verified UTF-8 defaults."
+    }
+    if ($manifest.validation.chim_database_roles_absent -ne $true) {
+        throw "Rebuild the empty payload so it proves the CHIM database roles are absent."
     }
     if ($manifest.distro_core.dirty -ne $false) {
         throw "Release installers require a payload built from a clean distro-core commit."
@@ -420,7 +423,7 @@ function Assert-EmptyDistroPayload {
     }
 
     $servers = @($manifest.server_status.servers)
-    foreach ($product in @("herika", "lorkhan", "dialectic", "stobe", "reign")) {
+    foreach ($product in @("herika", "lorkhan", "chim", "dialectic", "stobe", "reign")) {
         $server = @($servers | Where-Object product -eq $product)
         if ($server.Count -ne 1 -or $server[0].state -ne "not-installed" -or $server[0].database_present -ne $false) {
             throw "Distro payload manifest does not prove that '$product' is absent."
@@ -437,6 +440,11 @@ function Assert-EmptyDistroPayload {
         "etc/lorkhanserver",
         "var/lib/lorkhanserver",
         "var/log/lorkhanserver",
+        "opt/dwemerdistro/sources/CHIM",
+        "opt/chim",
+        "var/log/chim-diagnostics",
+        "etc/chim",
+        "var/lib/chim",
         "var/lib/dwemerdistro/reign",
         "opt/dwemerdistro/reign",
         "var/www/html/data/dwemer.sql",

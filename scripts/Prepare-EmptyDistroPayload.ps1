@@ -89,9 +89,9 @@ function Convert-ToWslPath {
 function Assert-EmptyServerState {
     param([Parameter(Mandatory = $true)][object]$Status)
 
-    $expected = @("herika", "lorkhan", "dialectic", "stobe", "reign")
+    $expected = @("herika", "lorkhan", "chim", "dialectic", "stobe", "reign")
     $servers = @($Status.servers)
-    if ($Status.schema_version -ne 1 -or $servers.Count -ne 5) {
+    if ($Status.schema_version -ne 1 -or $servers.Count -ne $expected.Count) {
         throw "Server manager returned an unexpected status contract."
     }
 
@@ -119,6 +119,11 @@ function Assert-TarLayout {
         "etc/lorkhanserver",
         "var/lib/lorkhanserver",
         "var/log/lorkhanserver",
+        "opt/dwemerdistro/sources/CHIM",
+        "opt/chim",
+        "var/log/chim-diagnostics",
+        "etc/chim",
+        "var/lib/chim",
         "var/lib/dwemerdistro/reign",
         "opt/dwemerdistro/reign",
         "var/www/html/data/dwemer.sql",
@@ -341,6 +346,26 @@ rm -rf -- /var/www/html/LorkhanServer /opt/dwemerdistro/sources/LorkhanServer /e
 find /var/backups -maxdepth 1 -name 'lorkhanserver*' -exec rm -rf -- {} +
 a2dissite lorkhanserver >/dev/null 2>&1 || true
 rm -f -- /etc/apache2/sites-available/lorkhanserver.conf /etc/init.d/lorkhanserver-worker /var/lib/dwemerdistro/servers/lorkhan.state
+# CHIM (4) keeps its data on uninstall, so remove it directly from this disposable staging distro.
+# Core's uninstall stops the worker and removes the site and its Listen line; it fails without the worker.
+if [ -x /etc/init.d/chim ]; then
+    DDISTRO_POSTGRES_PORT=55432 /usr/local/bin/ddistro_server uninstall chim --confirm PURGE-CHIM
+fi
+service chim stop >/dev/null 2>&1 || true
+sudo -u postgres dropdb -p 55432 --if-exists chim
+# The chim login's password is in /etc/chim; drop what the roles still own elsewhere, then the roles.
+for role in chim chim_plugins; do
+    sudo -u postgres psql -X -p 55432 -d postgres -Atc "SELECT 1 FROM pg_roles WHERE rolname='`$role'" | grep -qx 1 || continue
+    for db in `$(sudo -u postgres psql -X -p 55432 -d postgres -Atc "SELECT datname FROM pg_database WHERE datallowconn"); do
+        sudo -u postgres psql -X -p 55432 -d "`$db" -v ON_ERROR_STOP=1 -qc "DROP OWNED BY `$role"
+    done
+    sudo -u postgres dropuser -p 55432 --if-exists "`$role"
+done
+update-rc.d chim remove >/dev/null 2>&1 || true
+rm -rf -- /opt/dwemerdistro/sources/CHIM /opt/chim /var/log/chim-diagnostics /etc/chim /var/lib/chim
+a2dissite chim >/dev/null 2>&1 || true
+rm -f -- /etc/apache2/sites-available/chim.conf /etc/init.d/chim /etc/logrotate.d/chim /var/lib/dwemerdistro/servers/chim.state /home/dwemer/.update_include_chim
+[ ! -f /etc/apache2/ports.conf ] || sed -i "/^[[:space:]]*Listen[[:space:]].*:8100[[:space:]]*`$/d; /^[[:space:]]*Listen[[:space:]]*8100[[:space:]]*`$/d" /etc/apache2/ports.conf
 # This imported staging distro is disposable. Reign's ordinary uninstall intentionally retains data.
 sudo -u postgres dropdb -p 55432 --if-exists reign
 rm -rf -- /var/www/html/ReignServer /var/lib/dwemerdistro/reign /opt/dwemerdistro/reign
@@ -362,6 +387,7 @@ rm -rf -- /tmp/dwemer-pgvector-portable.* /tmp/stobe_database_bootstrap.out /tmp
     Invoke-StagingBash -Command @'
 set -euo pipefail
 sudo -u postgres psql -X -p 55432 -d postgres -v ON_ERROR_STOP=1 -Atc "SELECT 1 / CASE WHEN NOT EXISTS (SELECT 1 FROM pg_database WHERE datname='dwemerdistro_keys') THEN 1 ELSE 0 END;"
+sudo -u postgres psql -X -p 55432 -d postgres -v ON_ERROR_STOP=1 -Atc "SELECT 1 / CASE WHEN NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname IN ('chim','chim_plugins')) THEN 1 ELSE 0 END;"
 for config in /etc/chim4-s5.env /etc/chim4-dialogue.env /etc/chim4-tts.env; do
     test ! -e "$config" || { echo 'Private CHIM configuration is present; preserve and inspect the staging image.' >&2; exit 1; }
 done
@@ -505,10 +531,13 @@ test ! -e /var/www/html/DialecticServer
 test ! -e /var/www/html/LorkhanServer
 test ! -e /etc/lorkhanserver
 test ! -e /var/lib/lorkhanserver
+test ! -e /opt/dwemerdistro/sources/CHIM
+test ! -e /opt/chim
+test ! -e /etc/chim
+test ! -e /var/lib/chim
 test ! -e /var/www/html/ReignServer
 test ! -e /var/lib/dwemerdistro/reign
 test ! -e /opt/dwemerdistro/reign
-test -x /usr/local/bin/ddistro_reign
 grep -Eq '^LANG="?C.UTF-8"?$' /etc/default/locale
 grep -Eq '^LC_ALL="?C.UTF-8"?$' /etc/default/locale
 test ! -e /var/www/html/data/dwemer.sql
@@ -645,7 +674,7 @@ PY
             forbidden_server_paths_absent = $true
             application_databases_absent = $true
             server_manager_installed = $true
-            reign_runtime_manager_installed = $true
+            chim_database_roles_absent = $true
             default_database_utf8 = $true
             default_locale_utf8 = $true
             netcat_available = $true
