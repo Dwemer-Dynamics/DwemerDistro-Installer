@@ -40,7 +40,7 @@ You need 64-bit Windows with WSL2 support, hardware virtualization turned on, ad
 
 | Mod | Game | Guide |
 |---|---|---|
-| [CHIM](https://github.com/Dwemer-Dynamics/CHIM) | Skyrim Special Edition and Skyrim VR | [Install CHIM](https://dwemerdynamics.com/chim/installation/) |
+| [CHIM (Legacy)](https://github.com/Dwemer-Dynamics/CHIM-Legacy) | Skyrim Special Edition and Skyrim VR | [Install CHIM](https://dwemerdynamics.com/chim/installation/) |
 | [STOBE](https://github.com/Dwemer-Dynamics/STOBE) | Kenshi | [Install STOBE](https://dwemerdynamics.com/stobe/installation/) |
 | [DIALECTIC](https://github.com/Dwemer-Dynamics/Dialectic) | Fallout: New Vegas and Tale of Two Wastelands | [Install DIALECTIC](https://dwemerdynamics.com/dialectic/installation/) |
 | [REIGN](https://github.com/Dwemer-Dynamics/Reign) | Mount &amp; Blade II: Bannerlord | [Start REIGN](https://dwemerdynamics.com/reign/getting-started/) |
